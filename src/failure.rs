@@ -5,7 +5,9 @@ use crate::api_error::ApiError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FailureKind {
+    // Only a connector failure before sending the POST qualifies.
     Transport,
+    Interrupted,
     Timeout,
     Throttled,
     Server,
@@ -45,6 +47,7 @@ impl FailureKind {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Transport => "transport",
+            Self::Interrupted => "interrupted",
             Self::Timeout => "timeout",
             Self::Throttled => "throttled",
             Self::Server => "server",
@@ -63,7 +66,10 @@ impl FailureKind {
     }
 
     pub(crate) fn retryable(self) -> bool {
-        matches!(self, Self::Transport | Self::Throttled | Self::Server)
+        matches!(
+            self,
+            Self::Transport | Self::Interrupted | Self::Throttled | Self::Server
+        )
     }
 
     pub(crate) fn stops_routing(self) -> bool {
@@ -84,6 +90,7 @@ impl FailureKind {
     pub(crate) fn public(self) -> ApiError {
         match self {
             Self::Transport
+            | Self::Interrupted
             | Self::Server
             | Self::Throttled
             | Self::Saturated

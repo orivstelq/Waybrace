@@ -256,3 +256,29 @@ exceptions are scoped to the precisely locked AWS-LC, WebPKI, and trust-root
 packages. Notices include published license files, exact-generation
 upstream workspace texts omitted from some Cargo archives, and native
 library notices. Candidate generation keeps the package private.
+
+## v0.2.0 routing and accounting
+
+The earlier milestone entries record historical decisions. The current
+[release process](release.md) covers the public repository.
+
+A missing response does not establish that a provider failed to execute
+a POST. The transport separates a connector failure from an interruption.
+The router also distinguishes a provider completing from the downstream
+response fitting its envelope. Only the synthetic adapter mode permits
+post-dispatch fault retries. This deliberately trades some availability
+for lower duplicate-charge risk.
+[HTTP retry semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)
+
+Cohort selection uses the authenticated key ID rather than a client header.
+It is deterministic across processes without storing a routing table.
+A single immutable snapshot lasts from parsed headers through downstream
+completion. Restricting hot reload to existing aliases avoids recreating
+resource limits, breaker state, persistent permissions or pricing. The
+server validates one candidate at a time and atomically publishes the
+accepted table. The old policy remains usable on validation failure.
+
+Tenant limits share the existing SQLite reservation transaction. Permanent
+key bindings make revocation and replacement auditable. A separate mutable
+balance cache would need independent crash recovery. Querying financial
+history at admission instead can become expensive as the ledger grows.

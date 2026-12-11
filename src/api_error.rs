@@ -21,11 +21,11 @@ pub(crate) enum ApiError {
     TooLarge,
     #[error("Request timed out.")]
     RequestTimeout,
-    #[error("The mock upstream returned an unusable response.")]
+    #[error("The upstream returned an unusable response.")]
     UpstreamResponse,
-    #[error("The mock upstream is unavailable.")]
+    #[error("The upstream is unavailable.")]
     UpstreamUnavailable,
-    #[error("The mock upstream timed out.")]
+    #[error("The upstream timed out.")]
     UpstreamTimeout,
     #[error("Gateway request capacity is exhausted.")]
     Capacity,
@@ -75,6 +75,13 @@ impl IntoResponse for ApiError {
             }})),
         )
             .into_response();
+        // A 5xx does not imply a safe replay. SDKs that honor this signal
+        // should leave any retry decision to the application.
+        if status.is_server_error() || status == S::REQUEST_TIMEOUT {
+            response
+                .headers_mut()
+                .insert("x-should-retry", header::HeaderValue::from_static("false"));
+        }
         if status == S::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,

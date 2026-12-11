@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /var/lib/waybrace --shell /usr/sbin/nologin waybrace \
     && install -d -m 0700 -o waybrace -g waybrace /var/lib/waybrace
 COPY --from=build /waybrace/target/release/waybrace /usr/local/bin/waybrace
-COPY --from=build /waybrace/LICENSE /waybrace/THIRD_PARTY_NOTICES.txt /usr/share/doc/waybrace/
+COPY --from=build /waybrace/LICENSE /waybrace/THIRD_PARTY_NOTICES.txt /waybrace/SBOM.json /usr/share/doc/waybrace/
 USER 10001:10001
 WORKDIR /var/lib/waybrace
 ENTRYPOINT ["/usr/local/bin/waybrace"]

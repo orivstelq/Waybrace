@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create historical databases with the actual M3/M4 binaries and verify M5 recovery."""
+"""Verify database upgrades from historical milestones or the v0.1.0 release."""
 import json
 from pathlib import Path
 import sqlite3
@@ -15,7 +15,7 @@ def snapshot(directory):
     with sqlite3.connect(directory/"waybrace.sqlite3") as conn:
         versions = [v for v, in conn.execute("SELECT version FROM _sqlx_migrations ORDER BY version")]
         tables = ("gateway_keys","budget_windows","attempts","ledger_journal","ledger_clock")
-        if versions == [1,2]:
+        if 2 in versions:
             tables += ("operational_records",)
         return versions, {table:conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
                           for table in tables}
@@ -34,17 +34,17 @@ def wait_for_record(fixture, request_id):
 def verify(old, new, milestone):
     with tempfile.TemporaryDirectory(prefix="waybrace-upgrade-") as temporary:
         directory=Path(temporary)
-        fixture=Lab(old,directory,observe=milestone=="M4")
+        fixture=Lab(old,directory,observe=milestone!="M3")
         old_config=fixture.config.read_text().replace('\nmode = "local_ollama"','')
         fixture.config.write_text(old_config)
         try:
             fixture.start()
             success=fixture.chat()
-            if milestone=="M4":
+            if milestone!="M3":
                 wait_for_record(fixture, success.request_id)
             fallback=fixture.chat("fallback-demo")
             assert (success.status,fallback.status)==(200,200)
-            if milestone=="M4":
+            if milestone!="M3":
                 wait_for_record(fixture, fallback.request_id)
             fixture.stop_gateway()
             revoked=fixture.command("keys","create","--id","revoked","--alias","demo").decode().strip()
@@ -53,7 +53,7 @@ def verify(old, new, milestone):
             assert before_versions==([1] if milestone=="M3" else [1,2])
             assert len(before["attempts"])==4
             assert len(before["budget_windows"])>=2
-            if milestone=="M4":
+            if milestone!="M3":
                 assert len(before["operational_records"])==2
             fixture.bin=new
             fixture.gateway=subprocess.Popen([new,"serve","--config",fixture.config],env=fixture.env,
@@ -66,7 +66,7 @@ def verify(old, new, milestone):
             assert owned.returncode==1 and b"already owned" in owned.stderr
             fixture.stop_gateway()
             after_versions, after=snapshot(directory)
-            assert after_versions==[1,2]
+            assert after_versions==[1,2,3]
             assert all(after[table]==rows for table,rows in before.items())
             if milestone=="M3":
                 assert after["operational_records"]==[]
@@ -79,8 +79,16 @@ def verify(old, new, milestone):
 
 
 if __name__=="__main__":
-    if len(sys.argv)!=4:
-        raise SystemExit("usage: verify-upgrade.py M3_BINARY M4_BINARY CANDIDATE_BINARY")
-    m3,m4,candidate=[Path(p).resolve(strict=True) for p in sys.argv[1:]]
-    verify(m3,candidate,"M3")
-    verify(m4,candidate,"M4")
+    if not __debug__:
+        raise SystemExit("Run without Python optimization to enable checks")
+    if len(sys.argv)==3:
+        previous,candidate=[Path(p).resolve(strict=True) for p in sys.argv[1:]]
+        version=subprocess.check_output([previous,"--version"],text=True,timeout=WAIT)
+        assert version.strip()=="waybrace 0.1.0"
+        verify(previous,candidate,"v0.1.0")
+    elif len(sys.argv)==4:
+        m3,m4,candidate=[Path(p).resolve(strict=True) for p in sys.argv[1:]]
+        verify(m3,candidate,"M3")
+        verify(m4,candidate,"M4")
+    else:
+        raise SystemExit("usage: verify-upgrade.py (V0.1.0_BINARY | M3_BINARY M4_BINARY) CANDIDATE_BINARY")

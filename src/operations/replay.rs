@@ -16,6 +16,8 @@ const MAX_CLOCK: u64 = 900_000_000_000;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Candidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mock: Option<bool>,
     pub(crate) target: String,
     pub(crate) cap: u8,
 }
@@ -181,7 +183,7 @@ impl Trace {
     ) -> Self {
         Self {
             schema: 1,
-            algorithm: 1,
+            algorithm: 2,
             request_id,
             alias,
             candidates,
@@ -207,7 +209,7 @@ impl Trace {
     pub(crate) fn verify(&self) -> Result<usize, VerifyError> {
         let p = self.policy;
         if self.schema != 1
-            || self.algorithm != 1
+            || !matches!(self.algorithm, 1 | 2)
             || !self.complete
             || self.delivery.is_none()
             || !request_id(&self.request_id)
@@ -224,7 +226,8 @@ impl Trace {
             || !(1..=30_000).contains(&p.max_ms)
             || !(1..=p.max_ms).contains(&p.initial_ms)
             || self.candidates.iter().enumerate().any(|(i, c)| {
-                !identifier(&c.target, 64)
+                (self.algorithm == 2) != c.mock.is_some()
+                    || !identifier(&c.target, 64)
                     || !(1..=p.max_attempts.min(8)).contains(&c.cap)
                     || self.candidates[..i]
                         .iter()
@@ -275,6 +278,7 @@ impl Trace {
                         return Err(VerifyError::Invalid);
                     }
                     let computed = routing::decide(DecisionInput {
+                        jitter_seed: (self.algorithm == 2).then_some(self.request_id.as_str()),
                         policy: p.runtime(),
                         target: TargetId(target_index),
                         target_cap: self.candidates[target_index].cap,
@@ -352,7 +356,20 @@ impl Trace {
                         ended: Duration::from_nanos(*at_ns),
                     });
                     ended[id.ordinal - 1] = true;
-                    stopped = matches!(outcome, Outcome::Succeeded);
+                    stopped = match outcome {
+                        Outcome::Succeeded => true,
+                        Outcome::Failed(error) if self.algorithm == 2 => {
+                            let index = id.ordinal - 1;
+                            !sent[index]
+                                || financial[index] != Some(Financial::Uncertain)
+                                || !routing::may_redispatch(
+                                    self.candidates[id.target.0].mock == Some(true),
+                                    error.kind,
+                                    provider_completed[index],
+                                )
+                        }
+                        Outcome::Failed(_) => false,
+                    };
                 }
                 Event::ProviderCompleted { ordinal } => {
                     let i = ordinal
@@ -373,7 +390,10 @@ impl Trace {
                         .checked_sub(1)
                         .filter(|i| *i < 16)
                         .ok_or(VerifyError::Invalid)?;
-                    if financial[i].is_some()
+                    // Streaming can drop the target permit before awaiting ledger
+                    // finalization. A late accounting event never reopens routing.
+                    if self.algorithm == 2 && *state == Financial::Settled && !provider_completed[i]
+                        || financial[i].is_some()
                         || (*state == Financial::Settled && *evidence != Evidence::Reported)
                         || !sent[i]
                             && !pending
@@ -471,6 +491,7 @@ mod tests {
                 .map(|target| Candidate {
                     target: target.into(),
                     cap: 2,
+                    mock: Some(true),
                 })
                 .collect(),
             RoutingPolicy {
@@ -598,6 +619,24 @@ mod tests {
             assert_eq!(copy.verify().unwrap(), 6);
             assert_eq!(serde_json::to_vec(&copy).unwrap(), bytes);
         }
+        trace.candidates[2].mock = Some(false);
+        assert!(matches!(trace.verify(), Err(VerifyError::Invalid)));
+        trace.candidates[2].mock = Some(true);
+        let pos = trace
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::Accounting { ordinal: 1, .. }))
+            .unwrap();
+        trace
+            .events
+            .insert(pos, Event::ProviderCompleted { ordinal: 1 });
+        assert!(matches!(trace.verify(), Err(VerifyError::Invalid)));
+        trace.events.remove(pos);
+        trace.algorithm = 1;
+        for candidate in &mut trace.candidates {
+            candidate.mock = None;
+        }
+        assert_eq!(trace.verify().unwrap(), 6);
         trace.events.swap(4, 5);
         assert!(matches!(trace.verify(), Err(VerifyError::Invalid)));
     }

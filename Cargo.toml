@@ -1,6 +1,6 @@
 [package]
 name = "waybrace"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100.1"
 description = "A self-hosted LLM gateway with explicit routing, streaming-safe failover, durable budget accounting, and deterministic reliability testing."
@@ -25,8 +25,8 @@ opentelemetry-http = { version = "0.31.0", default-features = false }
 prometheus = { version = "0.14.0", default-features = false }
 ratatui = { version = "0.30.0", default-features = false, features = ["crossterm", "crossterm_0_29"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 subtle = { version = "2.6.1", default-features = false }

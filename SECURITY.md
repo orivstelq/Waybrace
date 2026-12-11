@@ -1,16 +1,14 @@
 # Security policy
 
-Waybrace v0.1.0 covers a single self-hosted gateway process with the
-documented text API, local SQLite ledger, and local operational interface.
-Earlier milestone builds precede this release candidate.
+Security fixes target the latest release line. Upgrade v0.1.0 installations
+to v0.2.0 after backing up the ledger. Review [migration](docs/budgets.md)
+and [retry behavior](docs/policy.md) before sending billable requests.
 
-Report suspected vulnerabilities privately through the existing maintainer
-channel. Authorized collaborators can use the private repository's issue
-tracker while the repository is private. Describe the affected version,
-impact, and reproducible conditions using synthetic inputs. Remove tokens,
-prompts, provider response content, database files, and other identifying
-material before sharing. After any future publication, contact the
-repository maintainer before filing a public report with sensitive details.
+Contact the maintainer privately using the contact details on the
+[maintainer profile](https://github.com/orivstelq) or private vulnerability
+reporting on GitHub when available. Keep sensitive details out of public
+issues. Include the affected version, impact and a synthetic reproduction.
+Remove credentials, prompts, upstream bodies and database files.
 
 The operator controls host access, DNS and routing configuration, the
 system CA trust store, credentials, provider prices, and filesystem backups.

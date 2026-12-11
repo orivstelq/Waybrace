@@ -24,7 +24,7 @@ use crate::{
 use metrics::{Metrics, observe};
 use replay::{Delivery, Event, Evidence, Financial, Trace};
 
-const TARGET: &str = "waybrace::operational";
+pub(crate) const TARGET: &str = "waybrace::operational";
 
 pub(crate) struct Telemetry {
     pub(crate) started: Instant,

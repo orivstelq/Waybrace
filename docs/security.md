@@ -95,3 +95,15 @@ Live commercial compatibility remains unverified. Trust-store compromise,
 privileged process inspection, operator mispricing, actual provider
 cancellation, exact billing, and physical power-loss durability remain
 outside the verified boundary.
+
+## Routing changes and identities
+
+Use distinct environment variables and distinct secret values for public
+provider credentials. Sharing either across providers fails startup.
+Configure `mock` only for synthetic nonbillable services. Local Ollama uses
+`local_ollama`. Review [retry boundaries](policy.md) before enabling traffic.
+Authenticated users can distinguish a forbidden alias from an unknown
+alias by status. Keep private customer details out of identifiers.
+Tenant budgets share accounting within one trusted operator domain.
+Restrict write access to the configuration directory and control who may
+signal the process. Administrative write operations remain offline.

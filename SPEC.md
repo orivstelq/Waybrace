@@ -2,12 +2,9 @@
 
 Waybrace is a self-hosted LLM gateway with explicit routing, streaming-safe
 failover, durable budget accounting, and deterministic reliability testing.
-The target release is **v0.1.0**. The package and executable are `waybrace`.
-The Apache-2.0 repository, `orivstelq/waybrace`, stays private until public
-release is approved. The product tagline is “Routing. Resilience. Control.”
-
-This document specifies V1 behavior. The roadmap and invariant table track
-when that behavior is implemented and tested.
+The package and executable are `waybrace`. The v0.2.0 policy and ledger
+extensions retain version 1 configuration syntax. See the
+[routing guide](docs/policy.md) and [tenant budget contract](docs/budgets.md).
 
 ## Purpose and scope
 
@@ -139,21 +136,16 @@ prevent delivery of any final diagnostic.
 
 ## Routing and failure classification
 
-Each alias defines ordered provider/model targets and finite per-target and
-total attempt caps. Traverse the order in configuration, skipping unavailable
-targets. Retry a target only while the configured count and deadline permit
-it. M2 uses doubling backoff with configured initial and maximum delays and
-no jitter. A single valid `Retry-After` value in unsigned decimal seconds may
-raise the delay within the configured cap and original request deadline.
-Unsafe or unsupported hints are ignored. Never hedge or overlap provider
-attempts. Retain target identity, attempt ordinal, completion time, and typed
-outcome in a bounded request-local history. This history feeds the pure policy
-function. Durable accounting and recorded replay remain later milestones.
+Each alias defines an ordered chain or a stable key-weighted primary and
+explicit fallbacks. Enforce per-target and total attempt caps, shared cost
+ceilings and a single deadline. Skip unavailable targets before dispatch.
+Only a connector failure before the POST permits another attempt to a real
+destination. Synthetic mocks additionally exercise status retries and
+pre-commit fallback. Never replay after provider completion. Jitter derives
+from the request ID and attempt ordinal. Delay is bounded by the configured
+maximum. An eligible numeric Retry-After may raise the wait. The
+[routing policy](docs/policy.md) defines selection and rollback.
 
-Retry a target only for transient transport failures and 429 and 5xx failure
-classes, including equivalent Anthropic error events. Timeouts, unusable or
-unsupported responses, provider authentication and capability errors, and
-unclassified native errors can advance to another target before commitment.
 Client cancellation and internal failures stop routing. A full target or
 open breaker skips dispatch and uses no attempt. Exhaustion uses the last
 dispatched failure or 503 if no target admitted an attempt. An expired
@@ -298,7 +290,7 @@ ledger rows from missing operational records.
 
 ## Replay and fault simulation
 
-Schema 1 captures algorithm 1's effective policy, ordered candidates,
+Schema 1 supports the original algorithm 1 and records algorithm 2's effective policy, ordered candidates,
 availability and breaker generation observations, and classified outcomes
 in event order. Logical time uses nanoseconds since request acceptance.
 Policy dispatch, capacity acquisition, breaker admission, reservation,
@@ -336,14 +328,14 @@ target capacity and breaker windows, finite backoff and attempt counts, and
 request and attempt deadlines. Resolve runtime credentials before binding.
 Version 1 M1 configurations using `gateway.mock` and string model mappings
 still normalize to a single OpenAI target with one dispatch per request.
-Reject configurations that mix the two formats. See [README.md](README.md)
+Reject configurations that mix the two formats. See [the reference](docs/reference.md)
 for bounds, defaults, and a reproducible local fixture.
 
 M3 serving additionally requires the ledger path, instance and default key
 limits, pricing coverage for all routed targets and models, and at least one
 active persistent key. Optional per-key budget overrides use stable IDs.
 M1/M2 static digests require explicit offline import. Static checking does
-not open or modify a database. A restart applies configuration changes.
+not open or modify a database. Model policy changes support SIGHUP on Unix. Other changes require restart.
 M4 adds opt-in telemetry, a separately validated operational listener, and
 bounded operational retention. M5 adds explicit official HTTPS egress and
 a private-interface deployment policy. Financial records remain outside

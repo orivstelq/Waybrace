@@ -5,10 +5,40 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 
 def cargo(*args):
     return subprocess.check_output(["cargo", *args], text=True, timeout=180)
+
+
+def inventory(target, version, dependencies):
+    # Crate checksums describe the locked source archives. Build dependencies
+    # belong to this inventory even if they aren't linked into the executable.
+    locked = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+    hashes = {(p["name"], p["version"]): p["checksum"] for p in locked if "checksum" in p}
+    components = []
+    for item in dependencies:
+        name, release = item["name"], item["version"]
+        if item["source"] != "registry+https://github.com/rust-lang/crates.io-index":
+            raise SystemExit(f"Review non-registry dependency {name}")
+        component = {
+            "type": "library", "name": name, "version": release,
+            "purl": f"pkg:cargo/{name}@{release}",
+            "hashes": [{"alg": "SHA-256", "content": hashes[name, release]}],
+        }
+        if item["license"]:
+            # Cargo's older slash notation means a choice of licenses.
+            component["licenses"] = [{"expression": re.sub(r"\s*/\s*", " OR ", item["license"])}]
+        components.append(component)
+    return {
+        "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+        "metadata": {
+            "component": {"type": "application", "name": "waybrace", "version": version},
+            "properties": [{"name": "waybrace:target", "value": target}],
+        },
+        "components": components,
+    }
 
 
 def main(target, output):
@@ -18,14 +48,19 @@ def main(target, output):
                  "--format", "{p}", "--target", target)
     used = set(re.findall(r"^([^\s]+) v([^\s]+)", tree, re.MULTILINE))
     by_version = {(item["name"], item["version"]): item for item in packages}
+    product_version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+    if ("waybrace", product_version) not in used:
+        raise SystemExit("Cargo tree does not match the Waybrace manifest")
+    dependencies = []
     no_notice = []
     with Path(output).open("w", encoding="utf-8") as notices:
-        notices.write(f"Waybrace v0.1.0 third-party notices\nTarget {target}\n"
+        notices.write(f"Waybrace v{product_version} third-party notices\nTarget {target}\n"
                       "Source inventory from the locked Cargo normal and build dependency graph.\n")
         for name, version in sorted(used):
             item = by_version[name, version]
             if item["source"] is None:
                 continue
+            dependencies.append(item)
             directory = Path(item["manifest_path"]).parent
             files = set()
             if item["license_file"]:
@@ -76,6 +111,8 @@ def main(target, output):
                 notices.write("\n")
     if no_notice:
         raise SystemExit("Review missing upstream notices: " + ", ".join(no_notice))
+    sbom = inventory(target, product_version, dependencies)
+    Path(output).with_name("SBOM.json").write_text(json.dumps(sbom, indent=2) + "\n")
 
 
 if __name__ == "__main__":

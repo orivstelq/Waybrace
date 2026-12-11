@@ -98,6 +98,7 @@ impl Ledger {
         repeatable: bool,
     ) -> Result<usize, Error> {
         let mut tx = self.writer().await?;
+        let members = self.config.tenant_keys();
         let mut added = 0;
         let active: i64 =
             sqlx::query_scalar("SELECT count(*) FROM gateway_keys WHERE revoked_at IS NULL")
@@ -127,6 +128,10 @@ impl Ledger {
             sqlx::query("INSERT INTO gateway_keys(id,digest,aliases,rate,burst,concurrency,created_at) VALUES(?,?,?,?,?,?,?)")
                 .bind(id).bind(key.digest.as_slice()).bind(aliases).bind(i64::from(key.rate_per_second))
                 .bind(i64::from(key.burst)).bind(concurrency).bind(unix_time()).execute(&mut *tx).await?;
+            if self.config.pooled() {
+                let tenant = members.get(id.as_str()).ok_or(Error::TenantConflict)?;
+                super::tenants::bind(&mut tx, id, tenant, unix_time()).await?;
+            }
             added += 1;
         }
         tx.commit().await?;

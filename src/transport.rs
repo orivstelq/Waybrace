@@ -37,6 +37,16 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
+    pub(crate) fn public_credential(&self) -> Option<&[u8]> {
+        if self.mode != Mode::PublicHttps {
+            return None;
+        }
+        self.headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
+            .or_else(|| self.headers.get("x-api-key").map(HeaderValue::as_bytes))
+    }
+
     pub(crate) fn new(config: &TargetConfig) -> Result<Self, TransportError> {
         let headers = if let Some(prefix) = config.kind.credential_prefix() {
             let error = || match config.mode {
@@ -169,6 +179,7 @@ fn transport_failure(error: reqwest::Error) -> Failure {
     if error.is_timeout() {
         return F::Timeout.into();
     }
+    let error_is_connect = error.is_connect();
     let mut cause = error.source();
     while let Some(error) = cause {
         if let Some(error) = error.downcast_ref::<DnsError>() {
@@ -188,7 +199,13 @@ fn transport_failure(error: reqwest::Error) -> Failure {
                     | io::ErrorKind::ConnectionRefused
             )
         }) {
-            return F::Transport.into();
+            // Reset or broken pipe alone cannot tell us how much was sent.
+            return if error_is_connect {
+                F::Transport
+            } else {
+                F::Interrupted
+            }
+            .into();
         }
         cause = error.source();
     }
@@ -272,7 +289,13 @@ impl BoundedResponse {
         let chunk = timeout_at(until, self.response.chunk())
             .await
             .map_err(|_| F::Timeout)?
-            .map_err(transport_failure)?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    F::Timeout
+                } else {
+                    F::Interrupted
+                }
+            })?;
         if let Some(chunk) = &chunk {
             self.remaining = self
                 .remaining

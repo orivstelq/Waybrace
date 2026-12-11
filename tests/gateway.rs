@@ -396,12 +396,9 @@ async fn credentials_alias_access_and_deterministic_local_discovery() {
         if let Some(value) = invalid {
             request = request.header("authorization", value);
         }
-        assert_error(
-            request.send().await.unwrap(),
-            StatusCode::UNAUTHORIZED,
-            "invalid_api_key",
-        )
-        .await;
+        let denied = request.send().await.unwrap();
+        assert!(!denied.headers().contains_key("x-waybrace-policy"));
+        assert_error(denied, StatusCode::UNAUTHORIZED, "invalid_api_key").await;
     }
     let duplicate = server
         .models()
@@ -450,6 +447,8 @@ async fn invalid_chat_input_keeps_prompts_private_and_never_dispatches() {
             .await;
     let mut cases = vec![
         "{".to_owned(),
+        json!(["a-chat",[{"role":"user","content":"lab"}],false,10]).to_string(),
+        json!({"model":"a-chat","messages":[["user","lab"]]}).to_string(),
         r#"{"model":"a-chat","model":"z-chat","messages":[{"role":"user","content":"hello"}]}"#
             .to_owned(),
         r#"{"model":"a-chat","messages":[{"role":"user","content":"first","content":"second"}]}"#
@@ -2972,4 +2971,364 @@ async fn m4_scraping_an_open_breaker_preserves_generation_and_counts_recovery() 
     }
     assert!(metrics.contains("waybrace_breaker_state{target=\"openai\"} 0"));
     assert_eq!(gateway.attempts().await.len(), 3);
+}
+
+#[tokio::test]
+async fn ambiguous_real_ollama_attempt_never_retries_or_advances() {
+    let primary = listener().await;
+    let address = primary.local_addr().unwrap();
+    let fallback = listener().await;
+    let other = fallback.local_addr().unwrap();
+    let gateway = Gateway::launch(fallback, None, |bind, key| {
+        format!(
+            r#"
+        version=1
+        listener="{bind}"
+        [gateway.targets.local]
+        kind="ollama"
+        mode="local_ollama"
+        endpoint="http://{address}/api/chat"
+        attempts=2
+        [gateway.targets.openai]
+        kind="openai"
+        endpoint="http://{other}/v1/chat/completions"
+        credential_env="WB_TEST_MOCK_TOKEN"
+        [gateway.models.a-chat]
+        routes=[{{target="local",model="one"}},{{target="openai",model="two"}}]
+        [gateway.keys.dev]
+        sha256="{}"
+        aliases=["a-chat"]
+        [ledger]
+        path="ledger.sqlite3"
+        instance_limit_micro=10000
+        key_limit_micro=10000
+        zero_cost_targets=["local","openai"]
+    "#,
+            digest(key)
+        )
+    })
+    .await;
+    for (index, scenario) in ["eof", "server", "malformed", "early_stream"]
+        .into_iter()
+        .enumerate()
+    {
+        let call = tokio::spawn(gateway.chat(chat_input(scenario == "early_stream")).send());
+        let (mut socket, _, _) = read_mock(&primary).await;
+        match scenario {
+            "eof" => drop(socket),
+            "server" => {
+                http_reply(
+                    &mut socket,
+                    "503 Service Unavailable",
+                    "application/json",
+                    b"{}",
+                )
+                .await
+            }
+            "early_stream" => {
+                http_reply(&mut socket, "200 OK", "application/x-ndjson", b"broken\n").await
+            }
+            _ => http_reply(&mut socket, "200 OK", "application/json", b"{").await,
+        }
+        let response = tokio::select! {
+            result=call=>result.unwrap().unwrap(),
+            _=primary.accept()=>panic!("repeated POST"),
+            _=gateway.mock.accept()=>panic!("unexpected fallback"),
+        };
+        assert!(response.status().is_server_error());
+        assert_eq!(response.headers()["x-should-retry"], "false");
+        let rows = gateway.attempts().await;
+        assert_eq!(rows.len(), index + 1);
+        assert!(
+            rows.iter()
+                .all(|r| r.state == "uncertain" && r.ordinal == 1)
+        );
+    }
+    // Refusal while establishing a new connection is provably before the POST.
+    drop(primary);
+    let call = tokio::spawn(gateway.chat(chat_input(false)).send());
+    let (mut socket, _) = gateway.upstream().await;
+    send_open(&mut socket).await;
+    assert_eq!(call.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(gateway.attempts().await.last().unwrap().target, "openai");
+}
+
+#[tokio::test]
+async fn settled_completion_too_large_for_normalized_envelope_is_never_replayed() {
+    let fixture = Routed::start(RoutedOptions {
+        extra: "[gateway.limits]\nresponse_bytes=1024\nframe_bytes=512",
+        ..Default::default()
+    })
+    .await;
+    let call = fixture.call(chat_input(false));
+    let (mut socket, _) = fixture.gateway.upstream().await;
+    let mut value = upstream_completion(Some(usage()));
+    value["choices"][0]["message"]["content"] = json!("x".repeat(1020 - value.to_string().len()));
+    let body = value.to_string();
+    assert!(body.len() <= 1024);
+    http_reply(&mut socket, "200 OK", "application/json", body.as_bytes()).await;
+    assert_error(
+        call.await.unwrap().unwrap(),
+        StatusCode::BAD_GATEWAY,
+        "upstream_response",
+    )
+    .await;
+    fixture.no_more().await;
+    let rows = fixture.gateway.attempts().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, "settled");
+}
+
+#[tokio::test]
+async fn commercial_credentials_cannot_be_shared_across_provider_domains() {
+    let dir = private_directory();
+    let path = dir.path().join("gateway.toml");
+    let config = include_str!("../waybrace.example.toml")
+        .replace(
+            "endpoint = \"http://127.0.0.1:18081/v1/chat/completions\"",
+            "mode='public_https'\nendpoint='https://api.openai.com/v1/chat/completions'",
+        )
+        .replace(
+            "endpoint = \"http://127.0.0.1:18081/v1/messages\"",
+            "mode='public_https'\nendpoint='https://api.anthropic.com/v1/messages'",
+        )
+        + "\n[deployment]\npublic_providers=true\n";
+    std::fs::write(
+        &path,
+        config.replace("WAYBRACE_ANTHROPIC_MOCK_TOKEN", "WAYBRACE_MOCK_TOKEN"),
+    )
+    .unwrap();
+    let output = executable()
+        .args(["check-config", "--config"])
+        .arg(&path)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("distinct variables"));
+    std::fs::write(&path, config).unwrap();
+    let secret = token("synthetic_");
+    let output = timeout(
+        WAIT,
+        executable()
+            .kill_on_drop(true)
+            .args(["serve", "--config"])
+            .arg(&path)
+            .env("WAYBRACE_ANTHROPIC_MOCK_TOKEN", &secret)
+            .env("WAYBRACE_MOCK_TOKEN", &secret)
+            .env("WAYBRACE_OPERATIONS_TOKEN", ops_token())
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains("Public provider credential"));
+    assert!(!message.contains(&secret));
+}
+
+#[cfg(unix)]
+async fn reload(gateway: &mut Gateway, text: &str, expected: &str) {
+    let next = gateway.directory.path().join("next.toml");
+    std::fs::write(&next, text).unwrap();
+    std::fs::rename(next, gateway.config_path()).unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-HUP", &gateway.child.id().unwrap().to_string()])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let mut line = String::new();
+    let mut pipe = BufReader::new(gateway.child.stderr.as_mut().unwrap());
+    timeout(WAIT, async {
+        loop {
+            line.clear();
+            assert_ne!(pipe.read_line(&mut line).await.unwrap(), 0);
+            let event: Value = serde_json::from_str(&line).unwrap();
+            if event["event"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("policy_"))
+            {
+                assert_eq!(event["event"], expected);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_is_atomic_and_keeps_old_fallback_permits_and_last_good_revision() {
+    let mut fixture = Routed::start(RoutedOptions {
+        extra: "[telemetry]\nlogs='json'",
+        open_attempts: 1,
+        open_concurrency: 1,
+        ..Default::default()
+    })
+    .await;
+    let path = fixture.gateway.config_path();
+    let old = std::fs::read_to_string(&path).unwrap();
+    let next = old.replacen("model='mock-anth'", "model='mock-new',weight_bps=10000", 1);
+    // Only change the main alias. The zero-cost fixture covers both models.
+    let call = fixture.call(chat_input(false));
+    let (mut primary, _) = fixture.gateway.upstream().await;
+    let old_revision = fixture
+        .gateway
+        .models()
+        .bearer_auth(&fixture.gateway.gateway_token)
+        .send()
+        .await
+        .unwrap()
+        .headers()["x-waybrace-policy"]
+        .clone();
+    reload(&mut fixture.gateway, &next, "policy_activated").await;
+    let prediction = executable()
+        .args(["simulate", "--config"])
+        .arg(&path)
+        .args(["--key", "dev", "--alias", "a-chat"])
+        .output()
+        .await
+        .unwrap();
+    let plan: Value = serde_json::from_slice(&prediction.stdout).unwrap();
+    assert_eq!(plan["primary"]["target"], "anthropic");
+    assert_ne!(plan["revision"], old_revision.to_str().unwrap());
+    let again = fixture.call(chat_input(false));
+    let (mut candidate, post) = fixture.anth().await;
+    assert_eq!(post["model"], "mock-new");
+    send_anth(&mut candidate).await;
+    assert_eq!(
+        again.await.unwrap().unwrap().headers()["x-waybrace-policy"],
+        plan["revision"].as_str().unwrap()
+    );
+    reload(&mut fixture.gateway, "version=1\nbroken=", "policy_invalid").await;
+    reload(
+        &mut fixture.gateway,
+        &old.replace("key_limit_micro=1000000", "key_limit_micro=0"),
+        "policy_restart_required",
+    )
+    .await;
+    let current = fixture
+        .gateway
+        .models()
+        .bearer_auth(&fixture.gateway.gateway_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        current.headers()["x-waybrace-policy"],
+        plan["revision"].as_str().unwrap()
+    );
+    // Roll back while the first request still owns the only primary permit.
+    reload(&mut fixture.gateway, &old, "policy_activated").await;
+    let saturated = fixture.call(chat_input(false));
+    let (mut secondary, post) = fixture.anth().await;
+    assert_eq!(post["model"], "mock-anth");
+    send_anth(&mut secondary).await;
+    assert_eq!(
+        saturated.await.unwrap().unwrap().headers()["x-waybrace-policy"],
+        old_revision
+    );
+    reload(&mut fixture.gateway, &next, "policy_activated").await;
+    http_reply(&mut primary, "503 Unavailable", "application/json", b"{}").await;
+    let (mut fallback, post) = fixture.anth().await;
+    assert_eq!(post["model"], "mock-anth");
+    send_anth(&mut fallback).await;
+    assert_eq!(
+        call.await.unwrap().unwrap().headers()["x-waybrace-policy"],
+        old_revision
+    );
+    fixture.no_more().await;
+}
+
+#[tokio::test]
+async fn cost_ceiling_is_shared_by_retries_and_stream_policy_rejects_before_dispatch() {
+    let mock = listener().await;
+    let address = mock.local_addr().unwrap();
+    let gateway = Gateway::launch(mock, None, |bind, key| {
+        format!(
+            r#"
+version=1
+listener="{bind}"
+[gateway.targets.openai]
+kind="openai"
+endpoint="http://{address}/v1/chat/completions"
+credential_env="WB_TEST_MOCK_TOKEN"
+attempts=2
+[gateway.models.a-chat]
+routes=[{{target="openai",model="mock"}}]
+max_output_tokens=10
+max_cost_micro=10
+buffered_only=true
+[gateway.keys.dev]
+sha256="{}"
+aliases=["a-chat"]
+[ledger]
+path="ledger.sqlite3"
+instance_limit_micro=10000
+key_limit_micro=10000
+[ledger.pricing.openai.mock]
+revision="v1"
+input_per_million=0
+output_per_million=1000000
+input_tokens_per_byte=1
+input_overhead_tokens=0
+"#,
+            digest(key)
+        )
+    })
+    .await;
+    assert_error(
+        gateway.chat(chat_input(true)).send().await.unwrap(),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
+    let call = tokio::spawn(gateway.chat(chat_input(false)).send());
+    let (mut socket, _) = gateway.upstream().await;
+    http_reply(&mut socket, "503 Unavailable", "application/json", b"{}").await;
+    assert_error(
+        call.await.unwrap().unwrap(),
+        StatusCode::FORBIDDEN,
+        "budget_exceeded",
+    )
+    .await;
+    gateway.no_upstream_request().await;
+    let rows = gateway.attempts().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].reserved_micro, 10);
+    assert_eq!(rows[0].state, "uncertain");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reloaded_alias_deadline_closes_stalled_provider_without_fallback() {
+    let mut fixture = Routed::start(RoutedOptions {
+        extra: "[telemetry]\nlogs='json'",
+        ..Default::default()
+    })
+    .await;
+    let config = std::fs::read_to_string(fixture.gateway.config_path()).unwrap();
+    let candidate = config.replace(
+        "max_output_tokens=24",
+        "max_output_tokens=24\ndeadline_ms=400",
+    );
+    reload(&mut fixture.gateway, &candidate, "policy_activated").await;
+    let start = Instant::now();
+    let call = fixture.call(chat_input(false));
+    let (mut upstream, _) = fixture.gateway.upstream().await;
+    timeout(Duration::from_secs(2), assert_socket_closed(&mut upstream))
+        .await
+        .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(350));
+    if let Ok(response) = call.await.unwrap() {
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    }
+    fixture.no_more().await;
+    assert_eq!(fixture.gateway.attempts().await.len(), 1);
 }

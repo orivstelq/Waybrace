@@ -8,6 +8,7 @@ use crate::{
     breaker::{Admission, Breaker, Outcome},
     chat::ChatRequest,
     config::{AliasConfig, GatewayConfig, Limits, RoutingPolicy, TargetConfig, TargetId, Timeouts},
+    destination::Mode,
     downstream::{self, Identity, Prepared},
     failure::{Failure, FailureKind as F},
     ledger::{self, Account, Ledger, Reservation},
@@ -18,6 +19,11 @@ use crate::{
     provider::{ProviderKind, StreamEvent, StreamReader, UsageEvidence},
     transport::{Destination, Transport, TransportError},
 };
+
+// Downstream commitment is too late to be the only retry boundary.
+pub(crate) fn may_redispatch(mock: bool, failure: F, provider_completed: bool) -> bool {
+    !provider_completed && !failure.stops_routing() && (mock || failure == F::Transport)
+}
 
 struct Target {
     name: String,
@@ -88,6 +94,7 @@ pub(crate) enum Decision {
 }
 
 pub(crate) struct DecisionInput<'a> {
+    pub(crate) jitter_seed: Option<&'a str>,
     pub(crate) policy: RoutingPolicy,
     pub(crate) target: TargetId,
     pub(crate) target_cap: u8,
@@ -99,6 +106,7 @@ pub(crate) struct DecisionInput<'a> {
 
 pub(crate) fn decide(input: DecisionInput<'_>) -> Decision {
     let DecisionInput {
+        jitter_seed,
         policy,
         target,
         target_cap,
@@ -138,6 +146,14 @@ pub(crate) fn decide(input: DecisionInput<'_>) -> Decision {
             .and_then(|factor| policy.initial_delay.checked_mul(factor))
             .unwrap_or(policy.max_delay)
             .min(policy.max_delay);
+        let base = if let Some(seed) = jitter_seed {
+            use sha2::{Digest, Sha256};
+            let hash = Sha256::digest(format!("waybrace/retry/1/{seed}/{}", previous.id.ordinal));
+            // Deterministic positive jitter preserves the configured minimum.
+            (base + base * u32::from(hash[0]) / 1020).min(policy.max_delay)
+        } else {
+            base
+        };
         let hint = error
             .retry_after
             .filter(|hint| *hint <= policy.max_delay)
@@ -285,7 +301,15 @@ impl Routing {
             .targets
             .iter()
             .map(Target::new)
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut credentials = std::collections::BTreeSet::new();
+        for target in &targets {
+            if let Some(secret) = target.destination.public_credential()
+                && !credentials.insert(secret)
+            {
+                return Err(TransportError::InvalidPublicCredential);
+            }
+        }
         Ok(Self {
             ledger,
             targets,
@@ -345,19 +369,21 @@ impl Routing {
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<axum::response::Response, F> {
         let observer = context.observation.as_ref();
+        let (_, routes) = crate::policy::plan(alias, &request.model, key_id);
+        let mut remaining = alias.max_cost_micro;
         let logical_deadline = context.deadline.saturating_duration_since(context.started);
         if let Some(observation) = observer {
             observation.begin_trace(|| {
                 Trace::new(
                     context.request_id.clone(),
                     request.model.clone(),
-                    alias
-                        .routes
+                    routes
                         .iter()
                         .filter_map(|route| self.targets.get(route.target.0))
                         .map(|target| Candidate {
                             target: target.name.clone(),
                             cap: target.attempts,
+                            mock: Some(target.destination.mode == Mode::Mock),
                         })
                         .collect(),
                     self.policy,
@@ -373,7 +399,7 @@ impl Routing {
         let mut history = Vec::with_capacity(usize::from(self.policy.max_attempts));
         let mut skipped = F::Saturated;
         let identity = Identity::new(context, &request.model);
-        for (route_index, route) in alias.routes.iter().enumerate() {
+        for (route_index, route) in routes.iter().enumerate() {
             let target = self.targets.get(route.target.0).ok_or(F::Internal)?;
             loop {
                 if *shutdown.borrow() {
@@ -390,6 +416,7 @@ impl Routing {
                 };
                 let logical_now = now.saturating_duration_since(context.started);
                 let decision = decide(DecisionInput {
+                    jitter_seed: Some(&context.request_id),
                     policy: self.policy,
                     target: route.target,
                     target_cap: target.attempts,
@@ -497,6 +524,18 @@ impl Routing {
                     .ok_or(F::Ledger)?;
                 let (input_estimate, exposure) =
                     rate.estimate(payload.len(), max_tokens).ok_or(F::Ledger)?;
+                // Debit every planned attempt against the same request ceiling.
+                // A failed dispatch can still leave an unresolved liability.
+                if let Some(balance) = &mut remaining {
+                    if exposure > *balance {
+                        if let Some(observation) = observer {
+                            observation.denial(F::Budget);
+                        }
+                        attempt.record(Outcome::Failed(F::Budget.into()));
+                        return Err(F::Budget);
+                    }
+                    *balance -= exposure;
+                }
                 let reservation = Reservation {
                     request_id: &context.request_id,
                     ordinal: id.ordinal,
@@ -597,6 +636,11 @@ impl Routing {
                                 .finalize(UsageEvidence::Unknown, false, context.deadline)
                                 .await
                         };
+                        let allow = may_redispatch(
+                            target.destination.mode == Mode::Mock,
+                            error.kind,
+                            attempt.provider_ok,
+                        );
                         history = attempt.finish(Outcome::Failed(error));
                         if Instant::now() >= context.deadline {
                             return Err(F::Timeout);
@@ -604,7 +648,7 @@ impl Routing {
                         if finalization.is_err() {
                             return Err(F::Ledger);
                         }
-                        if error.kind.stops_routing() {
+                        if !allow {
                             return Err(error.kind);
                         }
                     }
@@ -673,6 +717,28 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn real_targets_require_proven_connection_failure_before_redispatch() {
+        for mode in [Mode::LocalOllama, Mode::PublicHttps] {
+            assert!(may_redispatch(mode == Mode::Mock, F::Transport, false));
+            for failure in [
+                F::Interrupted,
+                F::Timeout,
+                F::Malformed,
+                F::Server,
+                F::Throttled,
+                F::Authentication,
+                F::NativeError,
+                F::Unsupported,
+                F::Capability,
+                F::Ledger,
+            ] {
+                assert!(!may_redispatch(mode == Mode::Mock, failure, false));
+            }
+        }
+        assert!(!may_redispatch(true, F::Malformed, true));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn ordered_decisions_respect_hint_deadline_and_attempt_identity() {
         let start = Instant::now();
@@ -684,6 +750,7 @@ mod tests {
         let mut history = Vec::new();
         let eval = |target, availability, history: &[Record], deadline| {
             decide(DecisionInput {
+                jitter_seed: None,
                 policy,
                 target,
                 target_cap: 2,
@@ -793,6 +860,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(
                 decide(DecisionInput {
+                    jitter_seed: None,
                     policy,
                     target: TargetId(0),
                     target_cap: 8,

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chat::{ChatRequest, Message, Role},
     failure::{Failure, FailureKind as F},
-    provider::{Completion, FinishReason, StreamEvent, UsageEvidence},
+    provider::{Completion, FinishReason, Object, StreamEvent, UsageEvidence},
 };
 
 #[derive(Serialize)]
@@ -55,7 +55,7 @@ pub(crate) struct Usage {
     pub(crate) output_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
-    cache_creation: Option<CacheCreation>,
+    cache_creation: Option<Object<CacheCreation>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -86,10 +86,8 @@ impl Usage {
             &mut self.cache_read_input_tokens,
             incoming.cache_read_input_tokens,
         )?;
-        if let Some(cache) = incoming.cache_creation {
-            let stored = self
-                .cache_creation
-                .get_or_insert_with(CacheCreation::default);
+        if let Some(Object(cache)) = incoming.cache_creation {
+            let Object(stored) = self.cache_creation.get_or_insert_default();
             cumulative(
                 &mut stored.ephemeral_5m_input_tokens,
                 cache.ephemeral_5m_input_tokens,
@@ -103,23 +101,19 @@ impl Usage {
     }
 
     fn creation_total(self) -> Option<u64> {
-        let breakdown = match self.cache_creation {
-            Some(CacheCreation {
-                ephemeral_5m_input_tokens: Some(short),
-                ephemeral_1h_input_tokens: Some(long),
-            }) => Some(short.checked_add(long)?),
-            _ => None,
+        let Some(Object(cache)) = self.cache_creation else {
+            return Some(self.cache_creation_input_tokens.unwrap_or(0));
         };
-        match (
-            self.cache_creation_input_tokens,
-            self.cache_creation,
-            breakdown,
-        ) {
-            (Some(total), _, Some(sum)) if total != sum => None,
-            (Some(total), _, _) => Some(total),
-            (None, Some(_), sum) => sum,
-            (None, None, _) => Some(0),
+        let sum = cache
+            .ephemeral_5m_input_tokens?
+            .checked_add(cache.ephemeral_1h_input_tokens?)?;
+        if self
+            .cache_creation_input_tokens
+            .is_some_and(|total| total != sum)
+        {
+            return None;
         }
+        Some(sum)
     }
 
     pub(crate) fn prompt_total(self) -> Option<u64> {
@@ -153,8 +147,7 @@ struct MessageReply {
     role: String,
     content: Vec<TextBlock>,
     stop_reason: Option<String>,
-    #[serde(default)]
-    usage: Usage,
+    usage: Option<Object<Usage>>,
 }
 
 #[derive(Deserialize)]
@@ -177,17 +170,19 @@ impl TextBlock {
 pub(crate) fn extract_usage(bytes: &[u8]) -> UsageEvidence {
     #[derive(Deserialize)]
     struct Envelope {
-        usage: Option<Usage>,
+        usage: Option<Object<Usage>>,
     }
-    serde_json::from_slice::<Envelope>(bytes)
+    serde_json::from_slice::<Object<Envelope>>(bytes)
         .ok()
-        .and_then(|envelope| envelope.usage)
+        .and_then(|Object(envelope)| envelope.usage)
+        .map(|Object(usage)| usage)
         .filter(|usage| *usage != Usage::default())
         .map_or(UsageEvidence::Unknown, UsageEvidence::Anthropic)
 }
 
 pub(crate) fn complete(bytes: &[u8]) -> Result<Completion, Failure> {
-    let reply: MessageReply = serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
+    let Object(reply): Object<MessageReply> =
+        serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
     if reply.role != "assistant" {
         return Err(F::Malformed.into());
     }
@@ -199,7 +194,11 @@ pub(crate) fn complete(bytes: &[u8]) -> Result<Completion, Failure> {
     Ok(Completion {
         text,
         finish,
-        usage: UsageEvidence::Anthropic(reply.usage),
+        usage: reply
+            .usage
+            .map_or(UsageEvidence::Unknown, |Object(counts)| {
+                UsageEvidence::Anthropic(counts)
+            }),
     })
 }
 
@@ -207,7 +206,7 @@ pub(crate) fn complete(bytes: &[u8]) -> Result<Completion, Failure> {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireEvent {
     MessageStart {
-        message: MessageReply,
+        message: Object<MessageReply>,
     },
     ContentBlockStart {
         index: usize,
@@ -222,8 +221,7 @@ enum WireEvent {
     },
     MessageDelta {
         delta: StopDelta,
-        #[serde(default)]
-        usage: Usage,
+        usage: Option<Object<Usage>>,
     },
     MessageStop,
     Ping,
@@ -274,6 +272,7 @@ enum Phase {
 pub(crate) struct Stream {
     phase: Phase,
     usage: Usage,
+    final_output_reported: bool,
 }
 
 impl Stream {
@@ -289,7 +288,8 @@ impl Stream {
         name: &str,
         bytes: &[u8],
     ) -> Result<Option<StreamEvent>, Failure> {
-        let event = serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
+        let Object(event): Object<WireEvent> =
+            serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
         let expected_name = match &event {
             WireEvent::MessageStart { .. } => "message_start",
             WireEvent::ContentBlockStart { .. } => "content_block_start",
@@ -307,14 +307,19 @@ impl Stream {
         let text = match (event, &mut self.phase) {
             (WireEvent::Ping, _) => None,
             (WireEvent::Error { error }, _) => return Err(error.failure()),
-            (WireEvent::MessageStart { message }, Phase::Start) => {
+            (
+                WireEvent::MessageStart {
+                    message: Object(message),
+                },
+                Phase::Start,
+            ) => {
                 if message.role != "assistant"
                     || message.stop_reason.is_some()
                     || !message.content.is_empty()
                 {
                     return Err(F::Malformed.into());
                 }
-                self.usage = message.usage;
+                self.usage = message.usage.unwrap_or_default().0;
                 self.phase = Phase::Blocks {
                     next: 0,
                     active: false,
@@ -342,29 +347,35 @@ impl Stream {
                 *next = next.checked_add(1).ok_or(F::Internal)?;
                 None
             }
-            (WireEvent::MessageDelta { delta, usage }, Phase::Blocks { active: false, .. }) => {
+            (WireEvent::MessageDelta { delta, usage }, phase) => {
+                let previous = match phase {
+                    Phase::Blocks { active: false, .. } => None,
+                    Phase::Delta(previous) => *previous,
+                    _ => return Err(F::Malformed.into()),
+                };
+                let Object(usage) = usage.unwrap_or_default();
                 let mut next = self.usage;
                 next.update(usage)?;
                 self.usage = next;
-                self.phase = Phase::Delta(delta.stop_reason.as_deref().map(finish).transpose()?);
-                None
-            }
-            (WireEvent::MessageDelta { delta, usage }, Phase::Delta(previous)) => {
-                let mut next = self.usage;
-                next.update(usage)?;
-                self.usage = next;
-                if let Some(next) = delta.stop_reason.as_deref().map(finish).transpose()? {
-                    if previous.is_some_and(|value| value != next) {
-                        return Err(F::Malformed.into());
-                    }
-                    *previous = Some(next);
+                self.final_output_reported = usage.output_tokens.is_some();
+                let reason = delta.stop_reason.as_deref().map(finish).transpose()?;
+                if previous.zip(reason).is_some_and(|(old, new)| old != new) {
+                    return Err(F::Malformed.into());
                 }
+                *phase = Phase::Delta(reason.or(previous));
                 None
             }
             (WireEvent::MessageStop, Phase::Delta(Some(finish))) => {
                 let finish = *finish;
                 self.phase = Phase::Done;
-                return Ok(Some(StreamEvent::Complete(finish, self.evidence())));
+                // The count in message_start or an earlier delta is provisional.
+                // Unknown leaves any observed counters on the ledger as partial.
+                let usage = if self.final_output_reported {
+                    self.evidence()
+                } else {
+                    UsageEvidence::Unknown
+                };
+                return Ok(Some(StreamEvent::Complete(finish, usage)));
             }
             _ => return Err(F::Malformed.into()),
         };
@@ -435,6 +446,55 @@ mod tests {
             ),
             (9, 7, 16)
         );
+    }
+
+    #[test]
+    fn only_the_last_delta_can_confirm_output_usage() {
+        for earlier_delta in [false, true] {
+            let mut stream = Stream::default();
+            event(
+                &mut stream,
+                json!({"type":"message_start","message":{
+                "role":"assistant","content":[],"usage":{"input_tokens":2,"output_tokens":1}}}),
+            )
+            .unwrap();
+            if earlier_delta {
+                event(
+                    &mut stream,
+                    json!({"type":"message_delta","delta":{},"usage":{"output_tokens":3}}),
+                )
+                .unwrap();
+            }
+            event(
+                &mut stream,
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            )
+            .unwrap();
+            assert!(stream.evidence().downstream().is_some());
+            let Some(StreamEvent::Complete(_, terminal)) =
+                event(&mut stream, json!({"type":"message_stop"})).unwrap()
+            else {
+                panic!("expected terminal");
+            };
+            assert!(terminal.accounting(false, false).is_none());
+            assert!(terminal.downstream().is_none());
+        }
+    }
+
+    #[test]
+    fn invalid_categories_and_positional_counters_are_not_evidence() {
+        for usage in [
+            r#"{"input_tokens":4,"input_tokens":1,"output_tokens":2}"#,
+            r#"{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":1,"cache_creation":{"ephemeral_5m_input_tokens":3}}"#,
+            r#"{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":1,"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2}}"#,
+            r#"{"input_tokens":1,"output_tokens":2,"cache_creation":[0,1]}"#,
+            "[1,2,0,0,null]",
+        ] {
+            let raw = format!(r#"{{"usage":{usage}}}"#);
+            let evidence = extract_usage(raw.as_bytes());
+            assert!(evidence.accounting(false, false).is_none());
+            assert!(evidence.accounting(true, true).is_none());
+        }
     }
 
     #[test]

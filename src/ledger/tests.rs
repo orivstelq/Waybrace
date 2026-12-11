@@ -98,13 +98,23 @@ async fn reserve(
     exposure: i64,
     now: i64,
 ) -> Result<String, Error> {
+    reserve_key(ledger, "local", ordinal, exposure, now).await
+}
+
+async fn reserve_key(
+    ledger: &Ledger,
+    key: &str,
+    ordinal: usize,
+    exposure: i64,
+    now: i64,
+) -> Result<String, Error> {
     let rate = ledger.config.card("legacy", "demo").unwrap();
     ledger
         .reserve(
             Reservation {
                 request_id: REQUEST,
                 ordinal,
-                key: "local",
+                key,
                 target: "legacy",
                 provider: "openai",
                 model: "demo",
@@ -175,11 +185,12 @@ async fn migrations_and_effective_pragmas_on_independent_connections() {
         );
     }
     drop((first, second));
-    let version: i64 = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
-        .fetch_one(&ledger.pool)
-        .await
-        .unwrap();
-    assert_eq!(version, 1);
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&ledger.pool)
+            .await
+            .unwrap();
+    assert_eq!(versions, [1, 2, 3]);
     ledger.close().await;
 }
 
@@ -656,7 +667,7 @@ async fn m4_migration_preserves_a_live_m3_database() {
             .fetch_all(&upgraded.pool)
             .await
             .unwrap();
-    assert_eq!(versions, [1, 2]);
+    assert_eq!(versions, [1, 2, 3]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ledger_journal")
             .fetch_one(&upgraded.pool)
@@ -671,4 +682,286 @@ async fn m4_migration_preserves_a_live_m3_database() {
             .unwrap(),
         0
     );
+}
+
+const POOLS: &str = r#"
+[ledger.tenants.support]
+keys=["local", "backup"]
+limit_micro=6
+[ledger.tenants.search]
+keys=["other"]
+limit_micro=40
+"#;
+
+fn settings_with(directory: &TempDir, pools: &str) -> Result<LedgerConfig, config::ConfigError> {
+    let path = write_config(directory, 100, 100);
+    let base = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, base + pools).unwrap();
+    Ok(config::read(&path)?.ledger.unwrap())
+}
+
+#[test]
+fn tenant_policies_reject_ambiguous_invalid_and_negative_bindings() {
+    let directory = private_directory();
+    for bad in [
+        POOLS.replace("backup", "local"),
+        POOLS.replace("other", "local"),
+        POOLS.replace("other", "other key"),
+        POOLS.replace("search", "'bad id'"),
+        POOLS.replace("limit_micro=6", "limit_micro=-1"),
+        POOLS.replace("[\"other\"]", "[]"),
+    ] {
+        assert!(matches!(
+            settings_with(&directory, &bad),
+            Err(config::ConfigError::InvalidLedger)
+        ));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_keys_share_one_atomic_pool_without_affecting_another_tenant() {
+    let (directory, gateway, original) = fixture(100, 100).await;
+    original.close().await;
+    let settings = settings_with(&directory, POOLS).unwrap();
+    let ledger = Arc::new(Ledger::open(settings).await.unwrap());
+    for key in ["backup", "other"] {
+        ledger
+            .create_key(key, vec!["demo".into()], &gateway)
+            .await
+            .unwrap();
+    }
+    let other = Arc::new(secondary(&ledger).await);
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for (connection, key, ordinal) in [(ledger.clone(), "local", 1), (other, "backup", 2)] {
+        let barrier = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            reserve_key(&connection, key, ordinal, 5, DAY).await
+        }));
+    }
+    let mut accepted = 0;
+    for handle in handles {
+        match handle.await.unwrap() {
+            Ok(_) => accepted += 1,
+            Err(Error::BudgetExceeded) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    assert_eq!(accepted, 1);
+    assert_eq!(count(&ledger).await, 1);
+    let pool = ledger.tenant_summary("support", DAY).await.unwrap();
+    assert_eq!(pool.exposure.reserved_micro, 5);
+    assert_eq!(pool.remaining_micro, 1);
+    reserve_key(&ledger, "other", 3, 40, DAY).await.unwrap();
+    assert_eq!(
+        ledger
+            .tenant_summary("search", DAY)
+            .await
+            .unwrap()
+            .remaining_micro,
+        0
+    );
+    reserve(&ledger, 4, 1, DAY).await.unwrap();
+    assert_eq!(ledger.summary(None, DAY).await.unwrap().remaining_micro, 54);
+}
+
+#[tokio::test]
+async fn membership_is_atomic_immutable_and_cannot_be_disabled_or_bypassed() {
+    let (directory, gateway, original) = fixture(100, 100).await;
+    original
+        .create_key("other", vec!["demo".into()], &gateway)
+        .await
+        .unwrap();
+    original.close().await;
+    let incomplete = settings_with(&directory, &POOLS.replace("other", "unknown")).unwrap();
+    assert!(matches!(
+        Ledger::open(incomplete).await,
+        Err(Error::TenantConflict)
+    ));
+    // A failed enrollment must not bind a subset of the existing keys.
+    let ledger = Ledger::open(settings_with(&directory, "").unwrap())
+        .await
+        .unwrap();
+    ledger.close().await;
+    let ledger = Ledger::open(settings_with(&directory, POOLS).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(
+        ledger
+            .create_key("unmapped", vec!["demo".into()], &gateway)
+            .await,
+        Err(Error::TenantConflict)
+    ));
+    assert_eq!(ledger.list_keys("", 10).await.unwrap().len(), 2);
+    assert!(
+        sqlx::query("UPDATE tenant_keys SET tenant_id='search' WHERE key_id='local'")
+            .execute(&ledger.pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("DELETE FROM tenant_keys WHERE key_id='local'")
+            .execute(&ledger.pool)
+            .await
+            .is_err()
+    );
+    ledger.close().await;
+    for wrong in [
+        String::new(),
+        POOLS.replace("local", "missing"),
+        POOLS.replace("support", "new"),
+    ] {
+        let config = settings_with(&directory, &wrong).unwrap();
+        assert!(matches!(
+            Ledger::open(config).await,
+            Err(Error::TenantConflict)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn enrollment_and_revocation_preserve_historical_charges_and_recovered_liabilities() {
+    let (directory, gateway, original) = fixture(100, 100).await;
+    let settled = reserve(&original, 1, 1, DAY).await.unwrap();
+    original.dispatch(&settled, DAY).await.unwrap();
+    original
+        .finalize(&settled, reported(1, 1), true, DAY)
+        .await
+        .unwrap();
+    let pending = reserve(&original, 2, 3, DAY).await.unwrap();
+    original.dispatch(&pending, DAY).await.unwrap();
+    original.close().await;
+    let settings = settings_with(&directory, POOLS).unwrap();
+    let reader = Ledger::open_read(settings.clone()).await.unwrap();
+    assert!(matches!(
+        reader.tenant_summary("support", DAY).await,
+        Err(Error::TenantConflict)
+    ));
+    reader.close().await;
+    let ledger = Ledger::open(settings).await.unwrap();
+    ledger
+        .create_key("backup", vec!["demo".into()], &gateway)
+        .await
+        .unwrap();
+    ledger.revoke("local").await.unwrap();
+    ledger.close().await;
+    let config = settings_with(&directory, &POOLS.replace("\"local\", ", "")).unwrap();
+    let ledger = Ledger::open(config).await.unwrap();
+    let pool = ledger.tenant_summary("support", 0).await.unwrap();
+    assert_eq!(
+        (
+            pool.day_utc,
+            pool.exposure.settled_micro,
+            pool.exposure.unresolved_micro
+        ),
+        (1, 2, 3)
+    );
+    assert!(matches!(
+        reserve_key(&ledger, "backup", 3, 2, DAY).await,
+        Err(Error::BudgetExceeded)
+    ));
+    assert!(matches!(
+        reserve_key(&ledger, "backup", 3, 4, 2 * DAY).await,
+        Err(Error::BudgetExceeded)
+    ));
+    ledger
+        .reconcile(&pending, 4, "invoice-reviewed", 2 * DAY)
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger
+            .tenant_summary("support", DAY)
+            .await
+            .unwrap()
+            .remaining_micro,
+        0
+    );
+    reserve_key(&ledger, "backup", 3, 6, 2 * DAY).await.unwrap();
+    ledger.close().await;
+    let wrong = settings_with(
+        &directory,
+        &POOLS
+            .replace("\"local\", ", "")
+            .replace("\"other\"", "\"local\", \"other\""),
+    )
+    .unwrap();
+    assert!(matches!(
+        Ledger::open(wrong).await,
+        Err(Error::TenantConflict)
+    ));
+}
+
+#[tokio::test]
+async fn usage_pages_export_only_accounting_evidence_and_admission_prices() {
+    let (directory, _, original) = fixture(100, 100).await;
+    let ungrouped = reserve(&original, 1, 4, DAY).await.unwrap();
+    original.release_unused(&ungrouped, DAY).await.unwrap();
+    original.close().await;
+    let ledger = Ledger::open(settings_with(&directory, POOLS).unwrap())
+        .await
+        .unwrap();
+    let settled = reserve(&ledger, 2, 1, DAY).await.unwrap();
+    ledger.dispatch(&settled, DAY).await.unwrap();
+    ledger
+        .finalize(&settled, reported(2, 1), true, DAY)
+        .await
+        .unwrap();
+    let pending = reserve(&ledger, 3, 2, DAY).await.unwrap();
+    ledger.dispatch(&pending, DAY).await.unwrap();
+    ledger
+        .finalize(&pending, UsageEvidence::Unknown, false, DAY)
+        .await
+        .unwrap();
+    ledger
+        .reconcile(&pending, 1, "provider-confirmed", DAY)
+        .await
+        .unwrap();
+    ledger.close().await;
+    let config = settings_with(
+        &directory,
+        &POOLS.replace("limit_micro=6", "limit_micro=10"),
+    )
+    .unwrap();
+    let reader = Ledger::open_read(config).await.unwrap();
+    assert_eq!(
+        reader
+            .tenant_summary("support", DAY)
+            .await
+            .unwrap()
+            .remaining_micro,
+        6
+    );
+    let first = serde_json::to_value(reader.usage("", 2).await.unwrap()).unwrap();
+    assert_eq!(first[0]["id"], ungrouped);
+    assert_eq!(first[0]["tenant_id"], "support");
+    assert!(first[0]["tenant_limit_micro"].is_null());
+    assert_eq!(first[1]["id"], settled);
+    assert_eq!(first[1]["tenant_limit_micro"], 6);
+    assert_eq!(first[1]["charge_micro"], 3);
+    assert_eq!(first[1]["rates"]["input_per_million"], 1_000_000);
+    assert_eq!(first[1]["evidence"]["counters"]["prompt_tokens"], 2);
+    let second = serde_json::to_value(reader.usage(&settled, 2).await.unwrap()).unwrap();
+    assert_eq!(second.as_array().unwrap().len(), 1);
+    assert_eq!(second[0]["id"], pending);
+    assert_eq!(second[0]["reconciliation_reason"], "provider-confirmed");
+    assert_eq!(second[0]["evidence_kind"], "unknown");
+    assert_eq!(second[0]["charge_micro"], 1);
+    assert!(reader.usage(&pending, 200).await.unwrap().is_empty());
+    for page in [("", 0), ("", 201), ("a".repeat(101).as_str(), 1)] {
+        assert!(matches!(
+            reader.usage(page.0, page.1).await,
+            Err(Error::Invalid)
+        ));
+    }
+    for forbidden in [
+        "digest",
+        "aliases",
+        GATEWAY_TOKEN,
+        MOCK_TOKEN,
+        "credential_env",
+    ] {
+        assert!(!first.to_string().contains(forbidden));
+        assert!(!second.to_string().contains(forbidden));
+    }
 }

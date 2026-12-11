@@ -14,7 +14,14 @@ use crate::{
 
 const UNIT: i128 = 1_000_000;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Tenant {
+    keys: Vec<String>,
+    limit_micro: i64,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LedgerConfig {
     pub(crate) path: PathBuf,
@@ -22,6 +29,8 @@ pub(crate) struct LedgerConfig {
     pub(crate) key_limit_micro: i64,
     #[serde(default)]
     pub(crate) key_limits: BTreeMap<String, i64>,
+    #[serde(default)]
+    tenants: BTreeMap<String, Tenant>,
     #[serde(default)]
     pub(crate) zero_cost_targets: BTreeSet<String>,
     #[serde(default)]
@@ -49,7 +58,7 @@ fn operation() -> u64 {
     1_500
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RateCard {
     pub(crate) revision: String,
@@ -76,6 +85,21 @@ impl LedgerConfig {
                 .key_limits
                 .iter()
                 .any(|(key, amount)| !identifier(key, 64) || *amount < 0)
+        {
+            return false;
+        }
+        let mut members = BTreeSet::new();
+        if self.tenants.len() > 64
+            || self.tenants.iter().any(|(id, tenant)| {
+                !identifier(id, 64)
+                    || tenant.limit_micro < 0
+                    || tenant.keys.is_empty()
+                    || tenant
+                        .keys
+                        .iter()
+                        .any(|key| !identifier(key, 64) || !members.insert(key))
+            })
+            || members.len() > 1024
         {
             return false;
         }
@@ -121,6 +145,26 @@ impl LedgerConfig {
         } else {
             self.pricing.get(target)?.get(model).cloned()
         }
+    }
+
+    pub(crate) fn tenant_limit(&self, tenant: &str) -> Option<i64> {
+        self.tenants.get(tenant).map(|pool| pool.limit_micro)
+    }
+
+    pub(crate) fn pooled(&self) -> bool {
+        !self.tenants.is_empty()
+    }
+
+    pub(crate) fn tenant_keys(&self) -> BTreeMap<&str, &str> {
+        self.tenants
+            .iter()
+            .flat_map(|(id, tenant)| {
+                tenant
+                    .keys
+                    .iter()
+                    .map(move |key| (key.as_str(), id.as_str()))
+            })
+            .collect()
     }
 
     pub(crate) fn key_limit(&self, key: &str) -> i64 {
