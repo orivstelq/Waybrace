@@ -583,22 +583,42 @@ async fn verify_connection(
     Ok(())
 }
 
+// Keep the two statements static. A nullable key predicate prevents SQLite
+// from seeking to the key within each day or state index range.
+macro_rules! exposure_sql {
+    ($scope:literal) => {
+        concat!(
+            "SELECT
+             (SELECT coalesce(sum(charge_micro),0) FROM attempts
+              WHERE day=?1 AND state IN ('settled','reconciled')",
+            $scope,
+            ") AS settled_micro,
+             (SELECT coalesce(sum(reserved_micro),0) FROM attempts
+              WHERE state='reserved'",
+            $scope,
+            ") AS reserved_micro,
+             (SELECT coalesce(sum(reserved_micro),0) FROM attempts
+              WHERE state IN ('dispatched','uncertain')",
+            $scope,
+            ") AS unresolved_micro"
+        )
+    };
+}
+
+const INSTANCE_EXPOSURE: &str = exposure_sql!("");
+const KEY_EXPOSURE: &str = exposure_sql!(" AND key_id=?2");
+
 async fn exposure(
     connection: &mut SqliteConnection,
     day: i64,
     key: Option<&str>,
 ) -> Result<Exposure, Error> {
-    // STRICT columns and integer SUM reject overflow instead of promoting to REAL.
-    // Open exposure includes all windows, with each attempt present in one bucket.
-    let scope=sqlx::query_as("SELECT
-        coalesce(sum(CASE WHEN state IN ('settled','reconciled') THEN charge_micro ELSE 0 END),0) AS settled_micro,
-        coalesce(sum(CASE WHEN state='reserved' THEN reserved_micro ELSE 0 END),0) AS reserved_micro,
-        coalesce(sum(CASE WHEN state IN ('dispatched','uncertain') THEN reserved_micro ELSE 0 END),0) AS unresolved_micro
-        FROM attempts
-        WHERE ((state IN ('settled','reconciled') AND day=?) OR state IN ('reserved','dispatched','uncertain'))
-          AND (? IS NULL OR key_id=?)")
-        .bind(day).bind(key).bind(key).fetch_one(connection).await?;
-    Ok(scope)
+    // Integer SUM fails closed on overflow. Only finalized spend is day-bound.
+    let query = match key {
+        Some(key) => sqlx::query_as(KEY_EXPOSURE).bind(day).bind(key),
+        None => sqlx::query_as(INSTANCE_EXPOSURE).bind(day),
+    };
+    Ok(query.fetch_one(connection).await?)
 }
 
 async fn journal(

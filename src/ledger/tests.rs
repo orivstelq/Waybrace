@@ -1,3 +1,5 @@
+mod exposure_bench;
+
 use super::*;
 use crate::{config, provider::ProviderKind};
 use std::sync::Arc;
