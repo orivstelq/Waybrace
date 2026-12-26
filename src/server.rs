@@ -405,7 +405,10 @@ pub(crate) async fn serve(config: ValidatedConfig) -> Result<(), ServeError> {
             let routing = gateway.routing.clone();
             let ledger = ledger.clone();
             let instance = format!("{:032x}", gateway.id_prefix);
-            workers.spawn(move |stop| operational.run(routing, telemetry, ledger, instance, stop));
+            let policy = gateway.policy.subscribe();
+            workers.spawn(move |stop| {
+                operational.run(routing, telemetry, ledger, instance, policy, stop)
+            });
         }
         let result = serve_bound(
             listener,

@@ -167,6 +167,10 @@ pub(crate) struct Trace {
     policy: Policy,
     deadline_ns: u64,
     pub(crate) events: Vec<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) committed_after: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) duration_ns: Option<u64>,
     pub(crate) committed: bool,
     pub(crate) http_status: Option<u16>,
     pub(crate) delivery: Option<Delivery>,
@@ -191,6 +195,8 @@ impl Trace {
             captured_at: crate::ledger::unix_time(),
             deadline_ns: nanos(deadline),
             events: Vec::new(),
+            committed_after: None,
+            duration_ns: None,
             committed: false,
             http_status: None,
             delivery: None,
@@ -217,6 +223,20 @@ impl Trace {
             || !(0..=i64::MAX).contains(&self.captured_at)
             || !self.http_status.is_none_or(|s| (100..=599).contains(&s))
             || self.committed != self.http_status.is_some()
+            || self.committed_after.is_some_and(|index| {
+                !self.committed
+                    || index > self.events.len()
+                    || self.events[index..].iter().any(|e| {
+                        matches!(
+                            e,
+                            Event::Decision { .. }
+                                | Event::Stage {
+                                    phase: Phase::Sending,
+                                    ..
+                                }
+                        )
+                    })
+            })
             || self.candidates.is_empty()
             || self.candidates.len() > 16
             || self.events.len() > MAX_EVENTS

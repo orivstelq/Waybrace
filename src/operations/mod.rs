@@ -206,6 +206,7 @@ impl RequestObservation {
         if let Ok(mut slot) = self.trace.lock()
             && let Some(trace) = slot.as_mut()
         {
+            trace.committed_after = Some(trace.events.len());
             trace.committed = true;
             trace.http_status = Some(status);
         }
@@ -255,6 +256,7 @@ impl RequestObservation {
         if let (Some(writer), Ok(mut slot)) = (&self.telemetry.writer, self.trace.lock())
             && let Some(mut trace) = slot.take()
         {
+            trace.duration_ns = Some(replay::nanos(duration));
             trace.delivery = Some(outcome);
             if writer.try_send(trace).is_err() {
                 self.telemetry

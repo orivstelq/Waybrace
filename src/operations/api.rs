@@ -59,6 +59,7 @@ struct Api {
     routing: Arc<Routing>,
     telemetry: Arc<Telemetry>,
     instance: String,
+    policy: watch::Receiver<Arc<crate::policy::Snapshot>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,6 +118,7 @@ impl Interface {
         telemetry: Arc<Telemetry>,
         ledger: Arc<Ledger>,
         instance: String,
+        policy: watch::Receiver<Arc<crate::policy::Snapshot>>,
         mut exit: watch::Receiver<bool>,
     ) {
         let Self {
@@ -134,6 +136,7 @@ impl Interface {
             routing,
             telemetry,
             instance,
+            policy,
         });
         let mut sessions = JoinSet::new();
         loop {
@@ -178,7 +181,24 @@ impl Api {
 
     async fn handle(&self, request: Request<Incoming>) -> Response {
         let status = |status| response(status, "text/plain", Bytes::new());
-        if !self.authorized(request.headers()) {
+        let headers = request.headers();
+        let host = self.config.listener.to_string();
+        if headers.get_all(header::HOST).iter().count() != 1
+            || headers
+                .get(header::HOST)
+                .is_none_or(|value| value != host.as_str())
+            || headers
+                .get_all(header::ORIGIN)
+                .iter()
+                .any(|value| value != format!("http://{host}").as_str())
+            || headers
+                .get("sec-fetch-site")
+                .is_some_and(|s| s != "same-origin" && s != "none")
+        {
+            return status(StatusCode::FORBIDDEN);
+        }
+        let asset = console::asset(request.uri().path());
+        if asset.is_none() && !self.authorized(headers) {
             return status(StatusCode::UNAUTHORIZED);
         }
         if request.method() != Method::GET {
@@ -194,6 +214,9 @@ impl Api {
                 .is_some_and(|len| len != "0")
         {
             return status(StatusCode::BAD_REQUEST);
+        }
+        if let Some(asset) = asset {
+            return asset;
         }
         timeout(self.config.timeout(), self.read(request.uri().path()))
             .await
@@ -225,6 +248,11 @@ impl Api {
                 )
             }
             "/v1/snapshot" => json(&self.snapshot(cutoff).await),
+            "/v1/routes" => console::routes(&self.policy.borrow(), &self.targets()),
+            "/v1/unresolved" => console::unresolved(&self.pool).await,
+            other if other.starts_with("/v1/keys/") => {
+                console::keys(&self.pool, &self.ledger, &other["/v1/keys/".len()..]).await
+            }
             other => {
                 let Some(suffix) = other.strip_prefix("/v1/requests/") else {
                     return status(StatusCode::NOT_FOUND);
@@ -337,8 +365,23 @@ fn response(status: StatusCode, content_type: &'static str, bytes: Bytes) -> Res
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
+    for (name, value) in [
+        (
+            "content-security-policy",
+            "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, header::HeaderValue::from_static(value));
+    }
     response
 }
+
+mod console;
 
 fn json(value: &impl Serialize) -> Response {
     serde_json::to_vec(value).map_or_else(

@@ -2387,6 +2387,53 @@ async fn m4_operational_access_metrics_and_replay_match_durable_fallback() {
     .await;
     let gateway = &fixture.gateway;
     let snapshot_path = format!("http://{ops}/v1/snapshot");
+    let shell = gateway
+        .client
+        .get(format!("http://{ops}/console/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shell.status(), 200);
+    assert_eq!(shell.headers()["cache-control"], "no-store");
+    assert!(
+        shell.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    let html = shell.text().await.unwrap();
+    assert!(!html.contains("<img") && !html.contains(&ops_token()));
+    for path in ["/v1/routes", "/v1/keys/", "/v1/unresolved"] {
+        assert_eq!(
+            gateway
+                .client
+                .get(format!("http://{ops}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        let reply = ops_get(gateway, ops, path).send().await.unwrap();
+        assert_eq!(reply.status(), 200);
+        let body = reply.text().await.unwrap();
+        assert!(!body.contains("digest") && !body.contains(&gateway.gateway_token));
+    }
+    for (name, value) in [
+        ("host", "example.invalid"),
+        ("origin", "https://example.invalid"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        assert_eq!(
+            ops_get(gateway, ops, "/v1/snapshot")
+                .header(name, value)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+    }
     for header in [None, Some("wrong"), Some(&gateway.gateway_token)] {
         let mut request = gateway.client.get(&snapshot_path);
         if let Some(header) = header {

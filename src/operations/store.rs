@@ -186,6 +186,10 @@ pub(crate) struct Recent {
     pub(crate) ordinal: Option<i64>,
     pub(crate) target: Option<String>,
     pub(crate) accounting: Option<String>,
+    pub(crate) http_status: Option<i64>,
+    pub(crate) duration_ns: Option<i64>,
+    pub(crate) charged: Option<String>,
+    pub(crate) pending: Option<String>,
 }
 
 pub(crate) async fn recent(
@@ -196,6 +200,12 @@ pub(crate) async fn recent(
     sqlx::query_as(
         "SELECT r.request_id, r.alias, r.captured_at, r.complete,
         json_extract(CAST(r.body AS TEXT), '$.delivery') AS delivery,
+        json_extract(CAST(r.body AS TEXT), '$.http_status') AS http_status,
+        json_extract(CAST(r.body AS TEXT), '$.duration_ns') AS duration_ns,
+        (SELECT CAST(sum(charge_micro) AS TEXT) FROM attempts
+          WHERE request_id = r.request_id AND state IN ('settled','reconciled')) AS charged,
+        (SELECT CAST(sum(reserved_micro) AS TEXT) FROM attempts
+          WHERE request_id = r.request_id AND state IN ('reserved','dispatched','uncertain')) AS pending,
         a.ordinal, a.target, a.state AS accounting
         FROM (SELECT * FROM operational_records WHERE captured_at >= ?
               ORDER BY sequence DESC LIMIT ?) AS r
