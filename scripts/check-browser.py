@@ -24,6 +24,8 @@ class Site(SimpleHTTPRequestHandler):
 
 def fits(page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.evaluate("""Array.from(document.querySelectorAll('.scroll'))
+        .every(region => region.scrollWidth <= region.clientWidth || region.tabIndex === 0)""")
 
 
 def console(browser, binary):
@@ -54,7 +56,7 @@ def console(browser, binary):
         page.set_viewport_size({"width":360, "height":780})
         fits(page)
         for title, match in [("Routes", "Configured order"), ("Budgets", "Unresolved attempts"),
-                             ("Keys", "synthetic"), ("Requests", "ID ending")]:
+                             ("Keys", "synthetic"), ("Requests", "Request ID")]:
             page.get_by_role("button", name=title, exact=True).click()
             page.get_by_text(match, exact=True).first.wait_for()
             fits(page)

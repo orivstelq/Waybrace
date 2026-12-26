@@ -682,6 +682,8 @@ mod tests {
             ("algorithm", serde_json::json!(3)),
             ("complete", serde_json::json!(false)),
             ("deadline_ns", serde_json::json!(u64::MAX)),
+            ("committed_after", serde_json::json!(0)),
+            ("committed_after", serde_json::json!(trace.events.len() + 1)),
             ("request_id", serde_json::json!("invalid")),
         ] {
             let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

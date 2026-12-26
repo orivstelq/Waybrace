@@ -8,7 +8,7 @@ use sqlx::{
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
-    time::{Instant, interval, timeout, timeout_at},
+    time::{Instant, interval_at, timeout, timeout_at},
 };
 
 use crate::ledger::{Ledger, unix_time};
@@ -75,7 +75,7 @@ pub(crate) fn pool(ledger: &Ledger, read_only: bool, wait: Duration) -> SqlitePo
         )
 }
 
-pub(super) fn start(
+pub(super) async fn start(
     ledger: &Ledger,
     cfg: Records,
     metrics: &Metrics,
@@ -84,8 +84,12 @@ pub(super) fn start(
     let (tx, mut rx) = mpsc::channel(cfg.queue);
     let dropped = metrics.dropped.clone();
     let pool = pool(ledger, false, WRITE_TIMEOUT);
+    // A lazy SQLite open during the first timer tick can race new readers
+    // and writers. Finish the first bounded pass before announcing readiness.
+    cleanup_batch(&pool, cfg, &dropped).await;
     workers.spawn(move |mut stop| async move {
-        let mut cleanup = interval(Duration::from_secs(10));
+        let period = Duration::from_secs(10);
+        let mut cleanup = interval_at(Instant::now() + period, period);
         cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
@@ -98,9 +102,7 @@ pub(super) fn start(
                     break;
                 }
                 _ = cleanup.tick() => {
-                    if !timeout(WRITE_TIMEOUT, expire(&pool, cfg)).await.is_ok_and(|r| r.is_ok()) {
-                        dropped.with_label_values(&["retention_error"]).inc();
-                    }
+                    cleanup_batch(&pool, cfg, &dropped).await;
                 }
                 record = rx.recv() => {
                     let Some(trace) = record else { break };
@@ -111,6 +113,15 @@ pub(super) fn start(
         pool.close().await;
     });
     tx
+}
+
+async fn cleanup_batch(pool: &SqlitePool, cfg: Records, dropped: &prometheus::IntCounterVec) {
+    if !timeout(WRITE_TIMEOUT, expire(pool, cfg))
+        .await
+        .is_ok_and(|r| r.is_ok())
+    {
+        dropped.with_label_values(&["retention_error"]).inc();
+    }
 }
 
 async fn expire(pool: &SqlitePool, cfg: Records) -> Result<(), sqlx::Error> {

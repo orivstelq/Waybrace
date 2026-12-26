@@ -1553,26 +1553,44 @@ async fn m2_breaker_skips_open_targets_and_allows_one_concurrent_probe() {
     fixture.no_more().await;
 
     tokio::time::sleep_until(opened + Duration::from_millis(700)).await;
-    let calls = (0..4)
-        .map(|_| fixture.call(routed_input("a-chat", false)))
-        .collect::<Vec<_>>();
-    let (mut probe, _) = fixture.gateway.upstream().await;
-    for _ in 0..3 {
-        let (mut fallback, _) = fixture.anth().await;
-        send_anth(&mut fallback).await;
-    }
-    fixture.no_more().await;
-    send_open(&mut probe).await;
-    let mut primary = 0;
-    let mut secondary = 0;
-    for call in calls {
-        let body: Value = call.await.unwrap().unwrap().json().await.unwrap();
-        match body["choices"][0]["message"]["content"].as_str().unwrap() {
-            "local reply" => primary += 1,
-            "anthropic reply" => secondary += 1,
-            _ => panic!("unexpected completion"),
+    // The three fallback sockets may arrive before the probe. Service both
+    // listeners concurrently, keeping the probe unanswered until all three
+    // fallback replies have been sent.
+    let clients = async {
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            calls.spawn(fixture.gateway.chat(routed_input("a-chat", false)).send());
         }
-    }
+        let mut primary = 0;
+        let mut secondary = 0;
+        while let Some(call) = calls.join_next().await {
+            let response = call.unwrap().unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "unexpected admission failure"
+            );
+            let body: Value = response.json().await.unwrap();
+            match body["choices"][0]["message"]["content"].as_str().unwrap() {
+                "local reply" => primary += 1,
+                "anthropic reply" => secondary += 1,
+                _ => panic!("unexpected completion"),
+            }
+        }
+        (primary, secondary)
+    };
+    let providers = async {
+        let fallbacks = async {
+            for _ in 0..3 {
+                let (mut fallback, _) = fixture.anth().await;
+                send_anth(&mut fallback).await;
+            }
+        };
+        let ((mut probe, _), ()) = tokio::join!(fixture.gateway.upstream(), fallbacks);
+        fixture.no_more().await;
+        send_open(&mut probe).await;
+    };
+    let ((primary, secondary), ()) = tokio::join!(clients, providers);
     assert_eq!((primary, secondary), (1, 3));
     let recovery = fixture.call(routed_input("a-chat", false));
     let (mut socket, _) = fixture.gateway.upstream().await;
@@ -2907,20 +2925,11 @@ async fn m4_retention_cannot_erase_attempts_and_has_a_hard_record_cap() {
     server.terminate().await;
     assert!(server.child.wait().await.unwrap().success());
     server.restart().await;
-    timeout(WAIT, async {
-        loop {
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM operational_records")
-                .fetch_one(&mut server.database().await)
-                .await
-                .unwrap();
-            if count == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM operational_records")
+        .fetch_one(&mut server.database().await)
+        .await
+        .unwrap();
+    assert_eq!(retained, 0, "startup expiry must precede readiness");
     assert_eq!(server.attempts().await.len(), 2);
     assert_eq!(
         server

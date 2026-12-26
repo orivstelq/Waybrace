@@ -380,6 +380,7 @@ pub(crate) async fn serve(config: ValidatedConfig) -> Result<(), ServeError> {
     let mut close_deadline = None;
     let result = async {
         let (telemetry, mut workers) = Telemetry::new(&config.telemetry, &ledger)
+            .await
             .map_err(|_| operations::api::Error::Metrics)?;
         let logs = operations::logs::Logs::start(&config.telemetry, &telemetry.metrics);
         let operational = match config.telemetry.operations.clone() {

@@ -38,7 +38,7 @@ function button(text, action, style) {
 }
 
 function requestLink(id) {
-  const link = button(id.slice(-12), async () => {
+  const link = button(id.slice(3,7) + '…' + id.slice(-8), async () => {
     const current = ++generation
     details.replaceChildren(node('p', 'Reading request…'))
     try {
@@ -72,7 +72,7 @@ function requests(snapshot) {
       [r.request_id,r.alias,r.target,r.delivery,r.http_status,r.accounting].join(' ').toLowerCase().includes(input.value.toLowerCase()))
     const page = matches.slice(start, start + 10)
     if (!page.length) return output.replaceChildren(node('p', input.value ? 'No matching requests.' : 'No recent requests.'))
-    output.replaceChildren(table(['ID ending','Time (UTC)','Alias','Last target','Outcome','Attempts','Duration','Charge','Open'],
+    output.replaceChildren(table(['Request ID','Time (UTC)','Alias','Last target','Outcome','Attempts','Duration','Charge','Open'],
       page.map(r => [requestLink(r.request_id),new Date(r.captured_at*1000).toISOString().slice(11,19),
         r.alias,r.target,[r.http_status,r.delivery].filter(Boolean).join(' ') || 'Unknown',
         r.ordinal ?? 0,r.duration_ns == null ? '—' : (r.duration_ns/1e6).toFixed(2)+' ms',money(r.charged),money(r.pending)])))
@@ -134,7 +134,8 @@ async function load(name, cursors=[]) {
     main.append(node('h1',screen))
     const stamp = new Date((data.generated_at ?? data[0]?.generated_at ?? Date.now()/1000)*1000)
     status.textContent = 'Snapshot · '+stamp.toISOString().slice(0,19).replace('T',' ')+' UTC'
-    ;({Requests:requests,Routes:routes,Budgets:budgets,Keys:keys})[screen](data,cursors)
+    const views = {Requests:requests,Routes:routes,Budgets:budgets,Keys:keys}
+    views[screen](data,cursors)
   } catch (error) {
     if (current !== generation) return
     if (error.message === '401' || !$('#login').hidden) signOut()

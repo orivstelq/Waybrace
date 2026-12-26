@@ -8,6 +8,9 @@ export function node(tag, text, className) {
 
 export function table(headers, rows) {
   const wrap = node('div', null, 'scroll')
+  wrap.tabIndex = 0
+  wrap.setAttribute('role', 'region')
+  wrap.setAttribute('aria-label', headers.join(', '))
   const grid = node('table')
   const head = grid.createTHead().insertRow()
   for (const title of headers) {
