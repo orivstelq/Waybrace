@@ -235,6 +235,10 @@ impl Ledger {
             // A queued SQLite operation can outlive its waiting future. Keep
             // ownership until process exit if the pool cannot drain in time.
             std::mem::forget(self._ownership);
+        } else {
+            // An inherited descriptor may outlive this File until exec.
+            // Release only after every database connection has drained.
+            let _ = self._ownership.unlock();
         }
     }
 

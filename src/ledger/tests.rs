@@ -967,3 +967,19 @@ async fn usage_pages_export_only_accounting_evidence_and_admission_prices() {
         assert!(!second.to_string().contains(forbidden));
     }
 }
+
+#[tokio::test]
+async fn drained_ledger_releases_ownership_even_with_an_inherited_descriptor() {
+    let (_directory, _, ledger) = fixture(10, 10).await;
+    let settings = ledger.config.clone();
+    // A parallel process launch can briefly retain a descriptor until exec.
+    let inherited = ledger._ownership.try_clone().unwrap();
+    ledger.close().await;
+    let next = Ledger::open(settings.clone()).await.unwrap();
+    drop(inherited);
+    assert!(matches!(
+        Ledger::open_read(settings).await,
+        Err(Error::Owned)
+    ));
+    next.close().await;
+}
