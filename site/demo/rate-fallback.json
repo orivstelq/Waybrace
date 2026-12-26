@@ -1,0 +1,289 @@
+{
+  "inspection": {
+    "trace_status": "complete",
+    "trace": {
+      "schema": 1,
+      "algorithm": 2,
+      "request_id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000",
+      "alias": "demo",
+      "captured_at": 1798321968,
+      "candidates": [
+        {
+          "mock": true,
+          "target": "openai",
+          "cap": 2
+        },
+        {
+          "mock": true,
+          "target": "anthropic",
+          "cap": 1
+        },
+        {
+          "mock": false,
+          "target": "ollama",
+          "cap": 1
+        }
+      ],
+      "policy": {
+        "max_attempts": 4,
+        "initial_ms": 50,
+        "max_ms": 1000
+      },
+      "deadline_ns": 3200000000,
+      "events": [
+        {
+          "event": "decision",
+          "at_ns": 29333,
+          "target": "openai",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "dispatch",
+            "value": 1
+          }
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "capacity_acquired"
+        },
+        {
+          "event": "breaker_admission",
+          "ordinal": 1,
+          "generation": 0
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "reserved"
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "dispatch_marked"
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "sending"
+        },
+        {
+          "event": "accounting",
+          "ordinal": 1,
+          "state": "uncertain",
+          "evidence": "unknown"
+        },
+        {
+          "event": "attempt_end",
+          "at_ns": 2812625,
+          "ordinal": 1,
+          "outcome": {
+            "kind": "failed",
+            "failure": {
+              "kind": "throttled",
+              "retry_after": null
+            }
+          }
+        },
+        {
+          "event": "decision",
+          "at_ns": 2816708,
+          "target": "openai",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "wait_until",
+            "value": 65067526
+          }
+        },
+        {
+          "event": "decision",
+          "at_ns": 66233333,
+          "target": "openai",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "dispatch",
+            "value": 2
+          }
+        },
+        {
+          "event": "stage",
+          "ordinal": 2,
+          "phase": "capacity_acquired"
+        },
+        {
+          "event": "breaker_admission",
+          "ordinal": 2,
+          "generation": 0
+        },
+        {
+          "event": "stage",
+          "ordinal": 2,
+          "phase": "reserved"
+        },
+        {
+          "event": "stage",
+          "ordinal": 2,
+          "phase": "dispatch_marked"
+        },
+        {
+          "event": "stage",
+          "ordinal": 2,
+          "phase": "sending"
+        },
+        {
+          "event": "accounting",
+          "ordinal": 2,
+          "state": "uncertain",
+          "evidence": "unknown"
+        },
+        {
+          "event": "attempt_end",
+          "at_ns": 68496666,
+          "ordinal": 2,
+          "outcome": {
+            "kind": "failed",
+            "failure": {
+              "kind": "server",
+              "retry_after": null
+            }
+          }
+        },
+        {
+          "event": "decision",
+          "at_ns": 68506583,
+          "target": "openai",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "advance"
+          }
+        },
+        {
+          "event": "decision",
+          "at_ns": 68507083,
+          "target": "anthropic",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "dispatch",
+            "value": 3
+          }
+        },
+        {
+          "event": "stage",
+          "ordinal": 3,
+          "phase": "capacity_acquired"
+        },
+        {
+          "event": "breaker_admission",
+          "ordinal": 3,
+          "generation": 0
+        },
+        {
+          "event": "stage",
+          "ordinal": 3,
+          "phase": "reserved"
+        },
+        {
+          "event": "stage",
+          "ordinal": 3,
+          "phase": "dispatch_marked"
+        },
+        {
+          "event": "stage",
+          "ordinal": 3,
+          "phase": "sending"
+        },
+        {
+          "event": "provider_completed",
+          "ordinal": 3
+        },
+        {
+          "event": "accounting",
+          "ordinal": 3,
+          "state": "settled",
+          "evidence": "reported"
+        },
+        {
+          "event": "attempt_end",
+          "at_ns": 70024041,
+          "ordinal": 3,
+          "outcome": {
+            "kind": "succeeded"
+          }
+        }
+      ],
+      "committed_after": 27,
+      "duration_ns": 70062375,
+      "committed": true,
+      "http_status": 200,
+      "delivery": "finished",
+      "complete": true
+    },
+    "accounting": [
+      {
+        "id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000-01",
+        "ordinal": 1,
+        "target": "openai",
+        "provider": "openai",
+        "state": "uncertain",
+        "pricing_revision": "synthetic-v1",
+        "evidence_kind": "unknown",
+        "reserved_micro": 208,
+        "charge_micro": null,
+        "dispatched_at": 1798321968
+      },
+      {
+        "id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000-02",
+        "ordinal": 2,
+        "target": "openai",
+        "provider": "openai",
+        "state": "uncertain",
+        "pricing_revision": "synthetic-v1",
+        "evidence_kind": "unknown",
+        "reserved_micro": 208,
+        "charge_micro": null,
+        "dispatched_at": 1798321968
+      },
+      {
+        "id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000-03",
+        "ordinal": 3,
+        "target": "anthropic",
+        "provider": "anthropic",
+        "state": "settled",
+        "pricing_revision": "synthetic-v1",
+        "evidence_kind": "reported",
+        "reserved_micro": 291,
+        "charge_micro": 18,
+        "dispatched_at": 1798321968
+      }
+    ]
+  },
+  "budget": {
+    "day_utc": 20813,
+    "scope": "instance",
+    "limit_micro": 100000,
+    "settled_micro": 18,
+    "reserved_micro": 0,
+    "unresolved_micro": 416,
+    "remaining_micro": 99566,
+    "exhausted": false
+  }
+}

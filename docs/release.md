@@ -4,6 +4,19 @@ Use a clean checkout at a reviewed commit and the pinned Rust toolchain.
 Confirm that CI passed for this exact revision. Packaging needs Python 3.12,
 a native C toolchain and `file`. Cargo registry publication is disabled.
 
+## Website and brand checks
+
+Run `python3 scripts/check-brand.py` to verify the master paths and output
+dimensions. The archive contains [the artwork](branding.md) and its guide.
+The public site lives in `site/`. Serve that directory at the project path,
+including the trailing slash for `demo/`. It contains only static files.
+
+Run `python3 scripts/record-demo.py target/release/waybrace` to replace
+the four synthetic recordings after validating replay and ledger totals.
+Run `scripts/check-browser.py` with Playwright and Chromium against the
+same binary to test the local console and the project path. Pass
+`--capture` to refresh the screenshot. Review any changes before publishing.
+
 ## Build and inspect
 
 On Apple Silicon macOS, create a fresh output directory for each revision.

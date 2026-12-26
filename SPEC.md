@@ -2,7 +2,7 @@
 
 Waybrace is a self-hosted LLM gateway with explicit routing, streaming-safe
 failover, durable budget accounting, and deterministic reliability testing.
-The package and executable are `waybrace`. The v0.2.0 policy and ledger
+The package and executable are `waybrace`. The V1 policy and ledger
 extensions retain version 1 configuration syntax. See the
 [routing guide](docs/policy.md) and [tenant budget contract](docs/budgets.md).
 
@@ -12,12 +12,12 @@ V1 provides one authenticated, OpenAI-compatible text chat endpoint, model
 discovery, configured aliases, ordered routing for OpenAI, Anthropic, and
 Ollama, bounded resilience policies, and per-attempt accounting. Operators can
 inspect sanitized decisions, replay recorded policies, exercise local fault
-scenarios, and monitor the instance. Distribution is a standalone executable
+scenarios, and monitor the instance through the terminal or a read-only loopback console. Distribution is a standalone executable
 and a Docker image.
 
 Tool calling, vision, audio, multimodal inputs, the OpenAI Responses API,
 semantic caching, agent orchestration, LLM-driven provider selection,
-distributed replicas, multi-region deployments, web dashboards, SaaS billing,
+distributed replicas, multi-region deployments, public management interfaces, SaaS billing,
 and cloud hosting are outside V1.
 
 ## Threat model and deployment

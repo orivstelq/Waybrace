@@ -1,4 +1,9 @@
-# Waybrace
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/brand/waybrace-horizontal-white-transparent.svg">
+    <img src="site/brand/waybrace-horizontal-black-transparent.svg" alt="Waybrace" width="280">
+  </picture>
+</h1>
 
 Waybrace is a self-hosted gateway for applications that send text chat
 requests to OpenAI, Anthropic or a local Ollama server. Give each application
@@ -7,13 +12,21 @@ handing out provider credentials or restarting active streams.
 
 One Rust process serves the OpenAI-compatible chat and model discovery
 endpoints. A local SQLite ledger records each attempted dispatch. A separate
-loopback listener supports authenticated inspection, a terminal monitor,
+loopback listener supports authenticated inspection, a read-only [browser console](docs/operations.md#browser-console), a terminal monitor,
 Prometheus metrics and optional local OTLP export.
 
 ## Local multi-provider quickstart
 
-[Install a native archive](docs/install.md) on Apple Silicon macOS or Linux
-x86-64 with glibc 2.36 or newer. From the extracted v0.2.0 directory, run
+This branch tracks the V1 release candidate. The [published releases](https://github.com/orivstelq/Waybrace/releases)
+have their own installation instructions. For the candidate, build with
+Rustup, CMake and a native C toolchain from the checkout.
+
+```sh
+cargo build --locked --release
+python3 scripts/release_lab.py demo
+```
+
+From an [extracted candidate archive](docs/install.md), run
 
 ```sh
 ./waybrace check-config --config waybrace.example.toml
@@ -30,6 +43,11 @@ For a source build with Rustup, run `cargo install --locked --path .`
 from the checkout. The pinned compiler is Rust 1.100.1.
 
 ## Operate the gateway
+
+![Requests in the local console during a synthetic run](site/requests.png)
+
+The [public demo source](site/demo/) contains four verified mock recordings.
+It runs independently of the authenticated local console.
 
 | Task | Guide |
 | --- | --- |
@@ -64,6 +82,6 @@ before opening it for writes. Existing aliases keep ordered routing
 unless weights are configured. Tenant enrollment is optional and permanent
 for each enrolled key.
 
-[Specification](SPEC.md) · [Design decisions](docs/decisions.md) ·
+[Brand assets](docs/branding.md) · [Specification](SPEC.md) · [Design decisions](docs/decisions.md) ·
 [Contributing](CONTRIBUTING.md) · [Release checks](docs/release.md) ·
 [Apache License 2.0](LICENSE)

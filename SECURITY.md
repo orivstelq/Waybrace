@@ -1,7 +1,7 @@
 # Security policy
 
-Security fixes target the latest release line. Upgrade v0.1.0 installations
-to v0.2.0 after backing up the ledger. Review [migration](docs/budgets.md)
+Security fixes target the latest release line. Back up the v0.1.0 ledger
+before testing V1 on a copy. Review [migration](docs/budgets.md)
 and [retry behavior](docs/policy.md) before sending billable requests.
 
 Contact the maintainer privately using the contact details on the

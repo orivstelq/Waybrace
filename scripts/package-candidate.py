@@ -98,6 +98,13 @@ def main(target, binary, notices, output):
             "scripts/release_lab.py": Path("scripts/release_lab.py"),
             "scripts/mock_openai.py": Path("scripts/mock_openai.py"),
         }
+        for guide in ("branding", "operations", "recovery", "reference", "budgets", "policy", "security", "configuration", "install", "quickstart"):
+            path = Path(f"docs/{guide}.md")
+            members[str(path)] = path
+        for pattern in ("waybrace-*.svg", "waybrace-*.png", "favicon.*", "favicon-*.png",
+                        "apple-touch-icon.png", "icon-*.png"):
+            for path in sorted(Path("site/brand").glob(pattern)):
+                members[str(path)] = path
         with archive.open("wb") as raw, gzip.GzipFile(
             fileobj=raw, filename="", mode="wb", mtime=timestamp
         ) as zipped, tarfile.open(fileobj=zipped, mode="w", format=tarfile.USTAR_FORMAT) as tar:

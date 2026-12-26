@@ -1,6 +1,14 @@
 # Changelog
 
-## v0.2.0
+## v1.0.0-rc.1
+
+- Added a read-only local [operator console](docs/operations.md#browser-console)
+  and a static demo with four recorded mock scenarios. New request records
+  include duration and the position of response commitment.
+- Replaced the previous mark with [outlined Waybrace artwork](docs/branding.md),
+  transparent PNG exports and browser icons. Native archives include the artwork.
+- Retained indexed instance and key budget sums and added a tenant scope.
+  Release the ledger lock explicitly after a successful pool drain.
 
 - Added stable weighted primary selection, explicit fallback-only targets,
   alias deadlines and request cost ceilings. Added `simulate`, `diff-config`

@@ -22,6 +22,7 @@ SCENARIOS = {
     "success": ["success"],
     "retry": ["429", "success"],
     "fallback": ["5xx", "5xx"],
+    "rate-fallback": ["429", "5xx"],
     "auth": ["auth"],
     "capability": ["capability"],
     "precommit": ["malformed-sse"],

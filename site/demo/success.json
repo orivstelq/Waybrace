@@ -1,0 +1,124 @@
+{
+  "inspection": {
+    "trace_status": "complete",
+    "trace": {
+      "schema": 1,
+      "algorithm": 2,
+      "request_id": "wb-4dd6959d72b376e4657d1644798141b2-0000000000000000",
+      "alias": "demo",
+      "captured_at": 1798321968,
+      "candidates": [
+        {
+          "mock": true,
+          "target": "openai",
+          "cap": 2
+        },
+        {
+          "mock": true,
+          "target": "anthropic",
+          "cap": 1
+        },
+        {
+          "mock": false,
+          "target": "ollama",
+          "cap": 1
+        }
+      ],
+      "policy": {
+        "max_attempts": 4,
+        "initial_ms": 50,
+        "max_ms": 1000
+      },
+      "deadline_ns": 3200000000,
+      "events": [
+        {
+          "event": "decision",
+          "at_ns": 87000,
+          "target": "openai",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "dispatch",
+            "value": 1
+          }
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "capacity_acquired"
+        },
+        {
+          "event": "breaker_admission",
+          "ordinal": 1,
+          "generation": 0
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "reserved"
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "dispatch_marked"
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "sending"
+        },
+        {
+          "event": "provider_completed",
+          "ordinal": 1
+        },
+        {
+          "event": "accounting",
+          "ordinal": 1,
+          "state": "settled",
+          "evidence": "reported"
+        },
+        {
+          "event": "attempt_end",
+          "at_ns": 4460709,
+          "ordinal": 1,
+          "outcome": {
+            "kind": "succeeded"
+          }
+        }
+      ],
+      "committed_after": 9,
+      "duration_ns": 4493625,
+      "committed": true,
+      "http_status": 200,
+      "delivery": "finished",
+      "complete": true
+    },
+    "accounting": [
+      {
+        "id": "wb-4dd6959d72b376e4657d1644798141b2-0000000000000000-01",
+        "ordinal": 1,
+        "target": "openai",
+        "provider": "openai",
+        "state": "settled",
+        "pricing_revision": "synthetic-v1",
+        "evidence_kind": "reported",
+        "reserved_micro": 208,
+        "charge_micro": 10,
+        "dispatched_at": 1798321968
+      }
+    ]
+  },
+  "budget": {
+    "day_utc": 20813,
+    "scope": "instance",
+    "limit_micro": 100000,
+    "settled_micro": 10,
+    "reserved_micro": 0,
+    "unresolved_micro": 0,
+    "remaining_micro": 99990,
+    "exhausted": false
+  }
+}
