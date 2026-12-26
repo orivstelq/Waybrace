@@ -31,6 +31,9 @@ struct Config {
 }
 
 pub(crate) struct ValidatedConfig {
+    pub(crate) source: std::path::PathBuf,
+    pub(crate) fixed: toml::Table,
+    pub(crate) revision: String,
     pub(crate) listener: SocketAddr,
     pub(crate) gateway: Option<GatewayConfig>,
     pub(crate) ledger: Option<LedgerConfig>,
@@ -111,6 +114,12 @@ enum ModelSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AliasSettings {
+    deadline_ms: Option<u64>,
+    max_cost_micro: Option<i64>,
+    #[serde(default)]
+    local_only: bool,
+    #[serde(default)]
+    buffered_only: bool,
     routes: Vec<RouteSettings>,
     max_input_bytes: Option<usize>,
     max_output_tokens: Option<u32>,
@@ -120,6 +129,7 @@ struct AliasSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RouteSettings {
+    weight_bps: Option<u16>,
     target: String,
     model: String,
 }
@@ -127,12 +137,19 @@ struct RouteSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TargetId(pub(crate) usize);
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Route {
+    pub(crate) weight_bps: Option<u16>,
     pub(crate) target: TargetId,
     pub(crate) model: String,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct AliasConfig {
+    pub(crate) deadline: Duration,
+    pub(crate) max_cost_micro: Option<i64>,
+    pub(crate) local_only: bool,
+    pub(crate) buffered_only: bool,
     pub(crate) routes: Vec<Route>,
     pub(crate) max_input_bytes: usize,
     pub(crate) max_output_tokens: u32,
@@ -346,7 +363,9 @@ pub(crate) enum ConfigError {
         "Mock endpoint must be a distinct literal loopback HTTP socket at /v1/chat/completions."
     )]
     InvalidMockEndpoint,
-    #[error("Mock credential must use a valid environment variable name.")]
+    #[error(
+        "Credential references must be valid and public providers must have distinct variables."
+    )]
     InvalidCredentialReference,
     #[error("Configure between 1 and 64 valid model aliases and upstream model identifiers.")]
     InvalidModels,
@@ -419,6 +438,7 @@ pub(crate) fn read(path: &Path) -> Result<ValidatedConfig, ConfigError> {
 
     let source = std::str::from_utf8(&bytes).map_err(|_| ConfigError::NotUtf8)?;
     let mut config = parse(source)?;
+    config.source = path.to_owned();
     if let Some(ledger) = &mut config.ledger
         && ledger.path.is_relative()
     {
@@ -471,7 +491,23 @@ fn parse(source: &str) -> Result<ValidatedConfig, ConfigError> {
     if !config.telemetry.valid(listener, gateway.as_ref()) {
         return Err(ConfigError::InvalidTelemetry);
     }
+    // Compare the non-reloadable sections structurally, including newly
+    // introduced options by default. The revision only covers model policy.
+    use sha2::{Digest, Sha256};
+    let mut fixed: toml::Table = toml::from_str(source).map_err(|_| ConfigError::InvalidRouting)?;
+    let models = fixed
+        .get_mut("gateway")
+        .and_then(|g| g.as_table_mut())
+        .and_then(|g| g.remove("models"));
+    let bytes = serde_json::to_vec(&models).map_err(|_| ConfigError::InvalidModels)?;
+    let revision = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     Ok(ValidatedConfig {
+        source: Default::default(),
+        fixed,
+        revision,
         telemetry: config.telemetry,
         listener,
         gateway,
@@ -611,7 +647,7 @@ impl GatewaySettings {
         if targets.iter().any(|public| {
             public.mode == Mode::PublicHttps
                 && targets.iter().any(|local| {
-                    local.mode == Mode::Mock && public.credential_env == local.credential_env
+                    public.name != local.name && public.credential_env == local.credential_env
                 })
         }) {
             return Err(ConfigError::InvalidCredentialReference);
@@ -626,7 +662,12 @@ impl GatewaySettings {
             }
             let settings = match (legacy, settings) {
                 (true, ModelSettings::Legacy(model)) => AliasSettings {
+                    deadline_ms: None,
+                    max_cost_micro: None,
+                    local_only: false,
+                    buffered_only: false,
                     routes: vec![RouteSettings {
+                        weight_bps: None,
                         target: String::new(),
                         model,
                     }],
@@ -637,7 +678,17 @@ impl GatewaySettings {
                 (false, ModelSettings::Routed(settings)) => settings,
                 _ => return Err(ConfigError::InvalidModels),
             };
-            models.insert(alias, settings.validate(&target_ids, legacy, self.limits)?);
+            let model =
+                settings.validate(&target_ids, legacy, self.limits, self.timeouts.request)?;
+            if model.local_only
+                && model
+                    .routes
+                    .iter()
+                    .any(|r| targets[r.target.0].mode == Mode::PublicHttps)
+            {
+                return Err(ConfigError::InvalidModels);
+            }
+            models.insert(alias, model);
         }
 
         if self.keys.len() > 64 {
@@ -733,11 +784,22 @@ impl AliasSettings {
         targets: &BTreeMap<String, TargetId>,
         legacy: bool,
         limits: Limits,
+        request_timeout: Duration,
     ) -> Result<AliasConfig, ConfigError> {
         let max_input_bytes = self.max_input_bytes.unwrap_or(limits.request_bytes);
         let max_output_tokens = self.max_output_tokens.unwrap_or(limits.max_output_tokens);
         let max_messages = self.max_messages.unwrap_or(limits.messages);
-        if !(1..=16).contains(&self.routes.len())
+        let deadline = self
+            .deadline_ms
+            .map_or(request_timeout, Duration::from_millis);
+        let mut weights = self.routes.iter().filter_map(|r| r.weight_bps);
+        let total = weights.clone().map(u32::from).sum::<u32>();
+        if deadline.is_zero()
+            || deadline > request_timeout
+            || self.max_cost_micro.is_some_and(|c| c < 0)
+            || weights.any(|w| w == 0)
+            || !matches!(total, 0 | 10_000)
+            || !(1..=16).contains(&self.routes.len())
             || !(1..=limits.request_bytes).contains(&max_input_bytes)
             || !(1..=limits.max_output_tokens).contains(&max_output_tokens)
             || !(1..=limits.messages).contains(&max_messages)
@@ -768,11 +830,16 @@ impl AliasSettings {
                 return Err(ConfigError::InvalidModels);
             }
             routes.push(Route {
+                weight_bps: entry.weight_bps,
                 target,
                 model: entry.model,
             });
         }
         Ok(AliasConfig {
+            deadline,
+            max_cost_micro: self.max_cost_micro,
+            local_only: self.local_only,
+            buffered_only: self.buffered_only,
             routes,
             max_input_bytes,
             max_output_tokens,

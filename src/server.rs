@@ -34,11 +34,12 @@ use crate::{
     api_error::ApiError,
     auth::authenticate,
     chat::ChatRequest,
-    config::{AliasConfig, GatewayConfig, ValidatedConfig},
+    config::{GatewayConfig, ValidatedConfig},
     downstream::{RequestContext, StreamDeadline},
     failure::FailureKind,
     ledger::{self, Ledger},
     operations::{self, ConnectionObservation, RequestObservation, Telemetry, replay::Delivery},
+    policy::Snapshot,
     routing::Routing,
     transport::{TransportError, has_media_type},
 };
@@ -68,7 +69,7 @@ pub(crate) enum ServeError {
 struct Gateway {
     routing: Arc<Routing>,
     telemetry: Option<Arc<Telemetry>>,
-    models: BTreeMap<String, AliasConfig>,
+    policy: watch::Sender<Arc<Snapshot>>,
     keys: BTreeMap<String, Key>,
     capacity: Arc<Semaphore>,
     id_prefix: u128,
@@ -79,6 +80,8 @@ struct Gateway {
 #[derive(Clone)]
 struct RequestScope {
     context: RequestContext,
+    policy: Arc<Snapshot>,
+    expiry: watch::Sender<Option<Instant>>,
     permit: Arc<OnceLock<RequestPermits>>,
     shutdown: watch::Receiver<bool>,
 }
@@ -86,6 +89,7 @@ struct RequestScope {
 impl Gateway {
     async fn new(
         config: GatewayConfig,
+        revision: String,
         ledger: Arc<Ledger>,
         telemetry: Option<Arc<Telemetry>>,
     ) -> Result<Self, ServeError> {
@@ -102,7 +106,11 @@ impl Gateway {
         Ok(Self {
             routing: Arc::new(routing),
             telemetry,
-            models: config.models,
+            policy: watch::channel(Arc::new(Snapshot {
+                models: config.models,
+                revision,
+            }))
+            .0,
             keys: keys
                 .into_iter()
                 .map(|(id, key)| (id, Key::new(key, now)))
@@ -202,15 +210,25 @@ async fn chat(
             ApiError::InvalidRequest
         }
     })?;
-    let request: ChatRequest =
+    let crate::provider::Object(request): crate::provider::Object<ChatRequest> =
         serde_json::from_slice(&body).map_err(|_| ApiError::InvalidRequest)?;
-    let alias = gateway
+    let alias = scope
+        .policy
         .models
         .get(&request.model)
         .ok_or(ApiError::UnknownModel)?;
     if !key.config.aliases.contains(&request.model) {
         return Err(ApiError::Forbidden);
     }
+    if request.stream && alias.buffered_only {
+        return Err(ApiError::InvalidRequest);
+    }
+    let mut context = scope.context.clone();
+    context.deadline = context.started + alias.deadline;
+    if Instant::now() >= context.deadline {
+        return Err(ApiError::RequestTimeout);
+    }
+    scope.expiry.send_replace(Some(context.deadline));
     let max_tokens = request.output_tokens(alias)?;
     if !gateway
         .routing
@@ -228,7 +246,7 @@ async fn chat(
             &request,
             max_tokens,
             key_id,
-            &scope.context,
+            &context,
             scope.shutdown.clone(),
         )
         .await
@@ -256,6 +274,8 @@ async fn connection(
         let request_permit = request_permit.clone();
         let expiry = expiry.clone();
         let context = gateway.request_context();
+        // Take the snapshot at header acceptance, before buffering the body.
+        let policy = gateway.policy.borrow().clone();
         let observation = context.observation.clone();
         if let Ok(mut slot) = slot.lock() {
             *slot = observation.clone();
@@ -264,8 +284,11 @@ async fn connection(
             let mut request = request.map(Body::new);
             let id = HeaderValue::from_str(&context.request_id);
             expiry.send_replace(Some(context.deadline));
+            let revision = HeaderValue::from_str(&policy.revision);
             request.extensions_mut().insert(RequestScope {
                 context,
+                policy,
+                expiry: expiry.clone(),
                 permit: request_permit,
                 shutdown,
             });
@@ -273,6 +296,11 @@ async fn connection(
             let streaming = response.extensions_mut().remove::<StreamDeadline>();
             if let Some(deadline) = streaming {
                 expiry.send_replace(Some(deadline.0));
+            }
+            if response.status().is_success()
+                && let Ok(revision) = revision
+            {
+                response.headers_mut().insert("x-waybrace-policy", revision);
             }
             if let Ok(id) = id {
                 response.headers_mut().insert("x-request-id", id);
@@ -364,6 +392,7 @@ pub(crate) async fn serve(config: ValidatedConfig) -> Result<(), ServeError> {
         let gateway = Arc::new(
             Gateway::new(
                 config_gateway,
+                config.revision,
                 ledger.clone(),
                 measured.then(|| telemetry.clone()),
             )
@@ -378,7 +407,15 @@ pub(crate) async fn serve(config: ValidatedConfig) -> Result<(), ServeError> {
             let instance = format!("{:032x}", gateway.id_prefix);
             workers.spawn(move |stop| operational.run(routing, telemetry, ledger, instance, stop));
         }
-        let result = serve_bound(listener, config.listener, gateway, &mut close_deadline).await;
+        let result = serve_bound(
+            listener,
+            config.listener,
+            gateway,
+            &mut close_deadline,
+            config.source,
+            config.fixed,
+        )
+        .await;
         let deadline = close_deadline
             .unwrap_or_else(|| Instant::now() + std::time::Duration::from_millis(100));
         workers.finish(deadline).await;
@@ -397,11 +434,57 @@ pub(crate) async fn serve(config: ValidatedConfig) -> Result<(), ServeError> {
     result
 }
 
+// Keep the signal subscription alive during validation. A single reader
+// coalesces bursts of HUP and never replaces capacity or breaker state.
+#[cfg(unix)]
+fn reload_loop(
+    path: std::path::PathBuf,
+    fixed: toml::Table,
+    policy: watch::Sender<Arc<Snapshot>>,
+) -> Result<impl Future<Output = ()>, ServeError> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hup = signal(SignalKind::hangup()).map_err(|_| ServeError::Signals)?;
+    Ok(async move {
+        while hup.recv().await.is_some() {
+            let file = path.clone();
+            let result = tokio::task::spawn_blocking(move || crate::config::read(&file)).await;
+            let Ok(Ok(config)) = result else {
+                tracing::warn!(target:operations::TARGET,event="policy_invalid");
+                continue;
+            };
+            let candidate = config.gateway.filter(|g| {
+                fixed == config.fixed && g.models.keys().eq(policy.borrow().models.keys())
+            });
+            if let Some(gateway) = candidate {
+                let revision = config.revision;
+                policy.send_replace(Arc::new(Snapshot {
+                    revision: revision.clone(),
+                    models: gateway.models,
+                }));
+                tracing::info!(target:operations::TARGET,event="policy_activated",revision=%revision);
+            } else {
+                tracing::warn!(target:operations::TARGET,event="policy_restart_required");
+            }
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn reload_loop(
+    _: std::path::PathBuf,
+    _: toml::Table,
+    _: watch::Sender<Arc<Snapshot>>,
+) -> Result<impl Future<Output = ()>, ServeError> {
+    Ok(std::future::pending::<()>())
+}
+
 async fn serve_bound(
     listener: TcpListener,
     address: SocketAddr,
     gateway: Arc<Gateway>,
     close_deadline: &mut Option<Instant>,
+    path: std::path::PathBuf,
+    fixed: toml::Table,
 ) -> Result<(), ServeError> {
     let timeouts = gateway.routing.timeouts;
     let ingress = gateway.routing.limits.ingress;
@@ -417,6 +500,8 @@ async fn serve_bound(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let signal = shutdown_signal();
+    let reloads = reload_loop(path, fixed, gateway.policy.clone())?;
+    tokio::pin!(reloads);
     tokio::pin!(signal);
     // Register signals before announcing that the server is ready.
     tokio::select! {
@@ -432,6 +517,7 @@ async fn serve_bound(
             biased;
             result = &mut signal => break result,
             _ = tasks.join_next(), if !tasks.is_empty() => {}
+            _ = &mut reloads => break Err(ServeError::Signals),
             accepted = listener.accept(), if tasks.len() < ingress => {
                 match accepted {
                     Ok((stream, _)) => {

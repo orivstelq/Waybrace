@@ -75,7 +75,11 @@ async fn mixed_history_matches_original_exposure_in_both_scopes() {
             Some("key6"),
             Some("key7"),
         ] {
-            let actual = totals(exposure(&mut db, day, key).await.unwrap());
+            let actual = totals(
+                exposure(&mut db, day, key.map_or(Scope::Instance, Scope::Key))
+                    .await
+                    .unwrap(),
+            );
             assert_eq!(
                 actual,
                 totals(baseline(&mut db, day, key).await),
@@ -163,7 +167,9 @@ async fn benchmark_exposure() {
                     let e = if variant == 0 {
                         baseline(&mut db, 91, key).await
                     } else {
-                        exposure(&mut db, 91, key).await.unwrap()
+                        exposure(&mut db, 91, key.map_or(Scope::Instance, Scope::Key))
+                            .await
+                            .unwrap()
                     };
                     let elapsed = start.elapsed();
                     assert_eq!(totals(e), expected);

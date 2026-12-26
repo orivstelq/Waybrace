@@ -1,10 +1,10 @@
-name: Private candidate
+name: Native release candidate
 
 on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: Exact candidate commit SHA on main
+        description: Exact commit SHA of the selected branch
         type: string
         required: true
 
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   linux-x86-64:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -41,13 +41,14 @@ jobs:
           trap 'docker rm "$container" >/dev/null; rm -r "$work"' EXIT
           docker cp "$container:/usr/local/bin/waybrace" "$work/waybrace"
           docker cp "$container:/usr/share/doc/waybrace/THIRD_PARTY_NOTICES.txt" "$work/THIRD_PARTY_NOTICES.txt"
+          docker cp "$container:/usr/share/doc/waybrace/SBOM.json" "$work/SBOM.json"
           python3 scripts/package-candidate.py x86_64-unknown-linux-gnu "$work/waybrace" "$work/THIRD_PARTY_NOTICES.txt" dist
           (cd dist && sha256sum -c ./*.sha256)
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: waybrace-linux-x86_64-${{ github.sha }}
           path: |
-            dist/waybrace-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-            dist/waybrace-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+            dist/waybrace-v*-x86_64-unknown-linux-gnu.tar.gz
+            dist/waybrace-v*-x86_64-unknown-linux-gnu.tar.gz.sha256
           if-no-files-found: error
           retention-days: 7

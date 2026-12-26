@@ -129,3 +129,16 @@ honors `NO_COLOR`; stale data shows its age and a disconnected state. It has
 at most one live fetch at a time and restores the terminal on normal exit,
 interrupt, or recoverable error. The terminal cannot be restored by a process
 that the operating system terminates without notice.
+
+## Policy audit
+
+A successful authenticated data-plane response includes the model policy
+revision in `x-waybrace-policy`. Reload events use the existing bounded log
+queue. Check the response header after a change since logging can be off
+or messages can be dropped. [Operator steps](policy.md)
+
+Algorithm 2 traces include mock eligibility and derive jitter from request
+identity. The verifier accepts historical algorithm 1 traces under their
+original rules. Verification checks internal consistency for the recorded
+order. It cannot authenticate the trace, recompute cohort assignment from
+a key, prove provider receipt or verify an external invoice.

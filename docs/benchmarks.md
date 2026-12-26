@@ -12,72 +12,63 @@ python3 scripts/release_lab.py stress --samples 240 --workers 24
 python3 scripts/release_lab.py benchmark --samples 120 --workers 8 --repetitions 3
 ```
 
-## Benchmark
+## Paired macOS runs
 
-Each of the six scenarios used three fresh runs, 12 sequential warmup
-requests per run, and 120 measured requests per run. Warmup took 5–30 ms
-and the measured periods took 30–283 ms. The mock replies with a fixed
-short text result and a synthetic usage record. Each client request opens
-a loopback HTTP connection. All 2,160 measured requests completed with
-HTTP 200, and the mock counted 120 dispatches per measured run. Each
-gateway run also recorded 132 dispatch markers including warmup.
+Use the same 0.2.0 harness for both binaries. Pass `--bin PATH` after
+`benchmark` to select each executable. Run the published 0.1.0 first and
+then the 0.2.0 build. The client uses Python 3.12.16 and the gateway uses
+four Tokio workers, 16 request slots and SQLite WAL with FULL synchronization.
+Each row covers three fresh runs of 12 sequential warmups and 120 measured
+requests. Each request opens a loopback connection. All 4,320 measured
+requests returned 200 with one observed upstream dispatch per request.
+Each mediated run recorded 132 durable markers including warmup.
 
-Figures are medians of the three per-run measurements. The three latency
-columns report client-observed round trip through body completion in
-milliseconds. The RSS and CPU columns cover only the gateway. RSS is
-sampled after load and CPU is process time during the measured interval.
-The database column includes SQLite files remaining after graceful stop.
-The direct run leaves an idle gateway available and sends traffic to the
-mock.
+Times are client-observed milliseconds through body completion. Each
+column reports the median of the three run statistics except RSS, the
+maximum gateway lifetime peak from wait4. CPU is measured gateway process
+time in seconds during the workload from ps. Disk counts SQLite files
+after stop. The direct row leaves an idle gateway running. Recording
+enables operational trace storage. The tenant pool option is off.
 
-| Scenario | Workers | Completions/s | p50 ms | p95 ms | p99 ms | RSS MiB | CPU s | SQLite KiB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Direct mock | 1 | 3,893.3 | 0.248 | 0.288 | 0.343 | 11.64 | 0.00 | 88 |
-| Gateway, buffered | 1 | 974.9 | 0.980 | 1.126 | 1.522 | 14.00 | 0.09 | 280 |
-| Gateway, SSE | 1 | 957.2 | 1.000 | 1.170 | 1.461 | 14.05 | 0.09 | 280 |
-| Concurrent gateway | 8 | 1,052.0 | 3.333 | 7.884 | 91.971 | 15.19 | 0.10 | 284 |
-| Ledger admission and settlement under contention | 16 | 1,090.8 | 8.803 | 12.317 | 87.083 | 15.73 | 0.10 | 288 |
-| Concurrent gateway with operational recording | 8 | 449.1 | 8.654 | 47.870 | 105.073 | 16.16 | 0.13 | 432 |
+| Version | Scenario | Workers | Requests/s | p50 | p95 | p99 | Peak MiB | CPU s | KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.1.0 | direct | 1 | 3382.6 | 0.254 | 0.348 | 0.659 | 11.89 | 0.0 | 88 |
+| 0.1.0 | nonstream | 1 | 774.4 | 1.2 | 1.68 | 2.396 | 14.59 | 0.1 | 280 |
+| 0.1.0 | stream | 1 | 703.9 | 1.26 | 2.081 | 2.594 | 14.67 | 0.12 | 280 |
+| 0.1.0 | concurrent | 8 | 1064.6 | 3.9 | 15.64 | 71.388 | 15.53 | 0.11 | 284 |
+| 0.1.0 | ledger_contention | 16 | 977.5 | 10.174 | 14.332 | 98.885 | 16.38 | 0.11 | 284 |
+| 0.1.0 | recording | 8 | 662.5 | 8.115 | 28.26 | 71.617 | 15.97 | 0.12 | 432 |
+| 0.2.0 | direct | 1 | 3301.6 | 0.284 | 0.353 | 0.407 | 12.25 | 0.0 | 108 |
+| 0.2.0 | nonstream | 1 | 845.5 | 1.117 | 1.485 | 1.793 | 14.42 | 0.1 | 300 |
+| 0.2.0 | stream | 1 | 825.9 | 1.176 | 1.465 | 1.814 | 14.52 | 0.1 | 300 |
+| 0.2.0 | concurrent | 8 | 1013.8 | 3.518 | 7.115 | 91.271 | 15.75 | 0.1 | 304 |
+| 0.2.0 | ledger_contention | 16 | 960.9 | 8.973 | 18.681 | 74.323 | 16.12 | 0.1 | 308 |
+| 0.2.0 | recording | 8 | 654.7 | 7.342 | 28.637 | 45.144 | 16.11 | 0.12 | 452 |
 
-The SSE first-event p50, p95, and p99 were 0.779, 0.887, and 1.192 ms.
-The harness measures the first normalized downstream data event. Its JSON
-output preserves each run separately, including response statuses and
-durable marker counts. The short windows, small responses, shared CPU,
-and loopback transport limit generalization. The concurrent p99s varied
-substantially across runs. RSS sampling does not establish a peak. These
-results do not predict production throughput or upstream model latency.
+The single-worker buffered median exceeded the direct mock median by
+0.833 ms in the newer build and 0.946 ms in the older one. These are
+differences between independent medians, including durable writes. The
+eight-worker p99 rose from 71.388 to 91.271 ms and throughput fell from
+1,064.6 to 1,013.8 requests/s. Ledger contention p95 also rose. Short
+measurement periods, shared CPU and a small sample of tail events limit
+the comparison. Do not infer production capacity or real model latency.
 
-## Release stress and faults
+## Fault and stress workload
 
-The 240-request run used 24 client workers, four Tokio worker threads,
-and 16 global gateway request slots. It mixed all three protocol paths,
-streams and buffered replies, target selection, slow readers, and
-disconnects. The operations endpoint was polled during the burst and an
-unreachable local collector exercised exporter backpressure. The run
-returned 25 HTTP 200 responses, 210 global capacity denials, three
-per-key capacity denials, and two budget denials. Five subsequent
-per-key probes gave two HTTP 200s and three rate denials.
+The new stress harness sends a known over-budget request in an opening
+wave of eight, then saturates the remaining slots. A 240-request run
+returned 27 successes, 194 global capacity denials, four key capacity
+denials and 15 budget denials. All five subsequent probes were rate
+limited. The mock saw 35 requests against 35 dispatch markers. The ledger
+retained 27 settled and eight uncertain attempts. Active gauges and held
+target permits returned to zero. A separate shutdown during streaming
+left one dispatch attributable for recovery. Counts depend on scheduling.
 
-The mock observed 33 dispatches against 33 durable markers. The ledger
-held 26 settled, six uncertain, and one dispatched attempt, with 1,302
-microdollars still available. The harness checked for duplicate durable
-finalization, oversubscription, and leaked work. Active request, stream,
-and attempt gauges returned to zero, with no target permits held. It
-observed 193 failed telemetry exports, 52 export queue drops, four log
-queue drops, and seven operational storage drops. Counts can vary under
-different scheduling.
+The 19 scenarios include partial and malformed streams, cancellation,
+timeouts, breaker recovery and synthetic retries. Real-mode ambiguity,
+crash boundaries, tenant contention and reload under traffic are exercised
+by the Rust suite. Run both harnesses before release.
 
-An extended run with `stress --samples 2000 --workers 32` recorded 48
-HTTP 200 responses, 1,782 global capacity denials, four per-key capacity
-denials, 26 rate denials, and 140 budget denials. It received 53 mock
-requests against 53 durable markers, including five uncertain attempts
-and one dispatched attempt. The budget retained 1,222 microdollars.
-
-An additional shutdown test stopped the gateway with a committed stream
-active. The client stream ended, and the single dispatch remained
-attributable in the ledger. The 19 fault scenarios made 29 mock
-dispatches in total, matching 29 durable markers. They exercised
-target saturation, retry and fallback, breaker opening and recovery,
-oversized and malformed frames, timeouts, and post-commit abort without
-replacement. The preflight TLS fixtures, financial crash checkpoints,
-and concurrent breaker-generation checks run in the Rust test suite.
+Eight-worker p99 ranged from 51.044 to 91.620 ms on the previous release
+and 66.597 to 94.486 ms on the newer build. The added schema increased
+the stopped database by 20 KiB in most scenarios.
