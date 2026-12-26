@@ -27,6 +27,13 @@ PY
 ```
 
 Restore into a fresh owner-only directory while the gateway is stopped.
+Close both SQLite connections and check that the restored database is
+mode 0600. Before using read-only commands on a fresh restore, create an
+empty private lock file beside the database in that new directory.
+For the example filename use `(umask 077 && set -C && : > waybrace.sqlite3.waybrace-lock)`.
+Never replace the lock in an existing deployment. A normal writable startup
+creates its own lock when absent.
+
 Restore the matching configuration and operator-managed secrets from their
 own protected store. Before resuming traffic, inspect the key registry,
 current budget window, and unresolved liabilities. Startup migrates

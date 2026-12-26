@@ -15,7 +15,7 @@
   <nav aria-label="Main">
     <a href="./" aria-current="page">Overview</a>
     <a href="./demo/">Demo</a>
-    <a href="https://github.com/orivstelq/Waybrace/tree/release/v1.0.0/docs">Documentation</a>
+    <a href="https://github.com/orivstelq/Waybrace/tree/main/docs">Documentation</a>
     <a href="https://github.com/orivstelq/Waybrace">GitHub</a>
   </nav>
 </header>
@@ -30,16 +30,17 @@
 <figcaption>Local operator console with synthetic requests</figcaption>
 </figure>
 <section id="install">
-<h2>Run the V1 candidate locally</h2>
+<h2>Run Waybrace locally</h2>
+<p><a href="https://github.com/orivstelq/Waybrace/releases/tag/v1.0.0">Download a native archive</a> for Apple Silicon or Linux x86-64.</p>
 <p>With Rustup, a C toolchain, CMake and Python 3.11 or later, build from source and run the isolated demo.</p>
-<pre><code>git clone --branch release/v1.0.0 https://github.com/orivstelq/Waybrace.git
+<pre><code>git clone --branch v1.0.0 https://github.com/orivstelq/Waybrace.git
 cd Waybrace
 cargo build --release --locked
 python3 scripts/release_lab.py demo</code></pre>
 <p>The demo creates a temporary ledger and test keys, sends buffered and streaming requests to loopback mocks, then shuts down. No provider account is required.</p>
-<p><a href="https://github.com/orivstelq/Waybrace/blob/release/v1.0.0/docs/quickstart.md">Configure a persistent gateway</a></p>
+<p><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/quickstart.md">Configure a persistent gateway</a></p>
 </section></main>
-<footer><a href="https://github.com/orivstelq/Waybrace/blob/release/v1.0.0/docs/reference.md">Supported providers</a>
+<footer><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/reference.md">Supported providers</a>
 <a href="https://github.com/orivstelq/Waybrace/releases">Releases</a>
-<a href="https://github.com/orivstelq/Waybrace/blob/release/v1.0.0/docs/branding.md">Brand assets</a></footer>
+<a href="https://github.com/orivstelq/Waybrace/blob/main/docs/branding.md">Brand assets</a></footer>
 </body></html>

@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.0-rc.1
+## v1.0.0
 
 - Added a read-only local [operator console](docs/operations.md#browser-console)
   and a static demo with four recorded mock scenarios. New request records

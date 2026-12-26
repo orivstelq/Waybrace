@@ -17,8 +17,8 @@ Prometheus metrics and optional local OTLP export.
 
 ## Local multi-provider quickstart
 
-This branch tracks the V1 release candidate. The [published releases](https://github.com/orivstelq/Waybrace/releases)
-have their own installation instructions. For the candidate, build with
+The [published releases](https://github.com/orivstelq/Waybrace/releases)
+have their own installation instructions. To build from source, use
 Rustup, CMake and a native C toolchain from the checkout.
 
 ```sh
@@ -26,7 +26,7 @@ cargo build --locked --release
 python3 scripts/release_lab.py demo
 ```
 
-From an [extracted candidate archive](docs/install.md), run
+From an [extracted V1 archive](docs/install.md), run
 
 ```sh
 ./waybrace check-config --config waybrace.example.toml
@@ -46,11 +46,12 @@ from the checkout. The pinned compiler is Rust 1.100.1.
 
 ![Requests in the local console during a synthetic run](site/requests.png)
 
-The [public demo source](site/demo/) contains four verified mock recordings.
+The [recorded demo](https://orivstelq.github.io/Waybrace/demo/) contains four verified mock recordings.
 It runs independently of the authenticated local console.
 
 | Task | Guide |
 | --- | --- |
+| Connect Python and JavaScript applications | [SDK examples](docs/clients.md) |
 | Check fields, limits and supported messages | [API and configuration reference](docs/reference.md) |
 | Select a canary, compare revisions and roll back | [Routing policy](docs/policy.md) |
 | Configure real endpoints and credentials | [Deployment](docs/configuration.md) and [security](docs/security.md) |
@@ -82,6 +83,6 @@ before opening it for writes. Existing aliases keep ordered routing
 unless weights are configured. Tenant enrollment is optional and permanent
 for each enrolled key.
 
-[Brand assets](docs/branding.md) · [Specification](SPEC.md) · [Design decisions](docs/decisions.md) ·
+[Website](https://orivstelq.github.io/Waybrace/) · [Brand assets](docs/branding.md) · [Verification](docs/v1-verification.md) · [Specification](SPEC.md) · [Design decisions](docs/decisions.md) ·
 [Contributing](CONTRIBUTING.md) · [Release checks](docs/release.md) ·
 [Apache License 2.0](LICENSE)

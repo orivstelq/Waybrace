@@ -5,8 +5,7 @@
 M0 uses one Rust package with private CLI and configuration modules. Unit
 tests exercise parsing and validation directly. Integration tests use the
 compiled executable. A library target or a workspace would add a public
-boundary before any consumer needs one. Keep Cargo publication disabled
-while the repository is private.
+boundary before any consumer needs one. Cargo registry publication remains disabled.
 
 ## Verified toolchain and locked applications
 
@@ -255,9 +254,9 @@ Absolute local build paths are remapped for archived binaries. License
 exceptions are scoped to the precisely locked AWS-LC, WebPKI, and trust-root
 packages. Notices include published license files, exact-generation
 upstream workspace texts omitted from some Cargo archives, and native
-library notices. Candidate generation keeps the package private.
+library notices. Creating an archive does not publish it.
 
-## v0.2.0 routing and accounting
+## V1 routing and accounting
 
 The earlier milestone entries record historical decisions. The current
 [release process](release.md) covers the public repository.

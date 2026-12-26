@@ -98,7 +98,7 @@ def main(target, binary, notices, output):
             "scripts/release_lab.py": Path("scripts/release_lab.py"),
             "scripts/mock_openai.py": Path("scripts/mock_openai.py"),
         }
-        for guide in ("branding", "operations", "recovery", "reference", "budgets", "policy", "security", "configuration", "install", "quickstart"):
+        for guide in ("branding", "operations", "recovery", "reference", "budgets", "policy", "security", "configuration", "install", "quickstart", "clients"):
             path = Path(f"docs/{guide}.md")
             members[str(path)] = path
         for pattern in ("waybrace-*.svg", "waybrace-*.png", "favicon.*", "favicon-*.png",

@@ -57,7 +57,8 @@ The archive contains the following records.
 
 ## Linux workflow
 
-The manual workflow accepts a branch and requires its current commit as
+Pushes to the V1 release branch build an isolated Linux candidate. The
+manual workflow accepts a branch and requires its current commit as
 input. Run it only from an authorized source branch. The workflow file must
 already exist on the default branch. The job uses GitHub-hosted Linux,
 requires read access to repository contents and stores artifacts for seven
