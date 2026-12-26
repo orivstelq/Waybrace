@@ -356,6 +356,15 @@ async fn wire_chunk(socket: &mut TcpStream, body: &[u8]) -> std::io::Result<()> 
     socket.write_all(b"\r\n").await
 }
 
+async fn final_fault_chunk(socket: &mut TcpStream, body: &[u8]) {
+    // A gateway that rejects the event immediately may close before a
+    // separate terminator write. Queue the entire HTTP tail in one buffer.
+    let mut bytes = format!("{:x}\r\n", body.len()).into_bytes();
+    bytes.extend_from_slice(body);
+    bytes.extend_from_slice(b"\r\n0\r\n\r\n");
+    socket.write_all(&bytes).await.unwrap();
+}
+
 async fn sse_end(socket: &mut TcpStream) {
     socket.write_all(b"0\r\n\r\n").await.unwrap();
 }
@@ -702,8 +711,7 @@ async fn pre_commit_failures_return_normal_errors_and_total_response_is_bounded(
         let client = tokio::spawn(server.chat(chat_input(true)).send());
         let (mut upstream, _) = server.upstream().await;
         sse_start(&mut upstream).await;
-        wire_chunk(&mut upstream, &body).await.unwrap();
-        sse_end(&mut upstream).await;
+        final_fault_chunk(&mut upstream, &body).await;
         assert_error(
             client.await.unwrap().unwrap(),
             StatusCode::BAD_GATEWAY,
@@ -727,8 +735,7 @@ async fn committed_failures_abort_without_finish_or_done() {
         let text = response.chunk().await.unwrap().unwrap();
         assert!(String::from_utf8_lossy(&text).contains("hello"));
         if let Some(tail) = tail {
-            wire_chunk(&mut upstream, tail).await.unwrap();
-            sse_end(&mut upstream).await;
+            final_fault_chunk(&mut upstream, tail).await;
         }
         drop(upstream);
         assert!(
