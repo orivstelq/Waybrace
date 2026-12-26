@@ -1,6 +1,8 @@
 mod keys;
+mod tenants;
 #[cfg(test)]
 pub(crate) mod tests;
+mod usage;
 
 use serde::{Deserialize, Serialize};
 use sqlx::{
@@ -55,6 +57,8 @@ pub(crate) enum Error {
     Conflict,
     #[error("Invalid ledger entry, adjustment, or key policy.")]
     Invalid,
+    #[error("Tenant membership missing or changed. Restore each key's original tenant assignment.")]
+    TenantConflict,
     #[error("Ledger entry does not exist.")]
     Missing,
     #[error("Ledger settings are required.")]
@@ -189,6 +193,7 @@ impl Ledger {
                         .run(&mut connection)
                         .await
                         .map_err(|_| Error::Database)?;
+                    tenants::configure(&mut connection, &config).await?;
                     Self::recover_connection(&mut connection).await
                 }
                 .await;
@@ -230,6 +235,10 @@ impl Ledger {
             // A queued SQLite operation can outlive its waiting future. Keep
             // ownership until process exit if the pool cannot drain in time.
             std::mem::forget(self._ownership);
+        } else {
+            // An inherited descriptor may outlive this File until exec.
+            // Release only after every database connection has drained.
+            let _ = self._ownership.unlock();
         }
     }
 
@@ -274,18 +283,37 @@ impl Ledger {
             .fetch_one(&mut *tx).await?;
         let instance = self.config.instance_limit_micro;
         let key_limit = self.config.key_limit(request.key);
-        let all = exposure(&mut tx, day, None).await?;
-        let per_key = exposure(&mut tx, day, Some(request.key)).await?;
+        let all = exposure(&mut tx, day, Scope::Instance).await?;
+        let per_key = exposure(&mut tx, day, Scope::Key(request.key)).await?;
         if all.available(instance) < i128::from(request.exposure)
             || per_key.available(key_limit) < i128::from(request.exposure)
         {
             tx.rollback().await?;
             return Err(Error::BudgetExceeded);
         }
+        let tenant = if self.config.pooled() {
+            let id: String = sqlx::query_scalar("SELECT tenant_id FROM tenant_keys WHERE key_id=?")
+                .bind(request.key)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::TenantConflict)?;
+            let limit = self.config.tenant_limit(&id).ok_or(Error::TenantConflict)?;
+            let totals = exposure(&mut tx, day, Scope::Tenant(&id)).await?;
+            if totals.available(limit) < i128::from(request.exposure) {
+                tx.rollback().await?;
+                return Err(Error::BudgetExceeded);
+            }
+            Some((format!("tenant:{id}"), limit))
+        } else {
+            None
+        };
         for (scope, limit) in [
             ("instance".to_owned(), instance),
             (format!("key:{}", request.key), key_limit),
-        ] {
+        ]
+        .into_iter()
+        .chain(tenant.iter().cloned())
+        {
             sqlx::query("INSERT INTO budget_windows VALUES (?,?,?) ON CONFLICT(scope,day) DO UPDATE SET limit_micro=excluded.limit_micro")
                 .bind(scope).bind(day).bind(limit).execute(&mut *tx).await?;
         }
@@ -297,6 +325,13 @@ impl Ledger {
             .bind(request.provider).bind(request.model).bind(day).bind(&request.rates.revision)
             .bind(rates).bind(request.input_estimate).bind(i64::from(request.output_allowance))
             .bind(request.exposure).bind(instance).bind(key_limit).bind(now).execute(&mut *tx).await?;
+        if let Some((_, limit)) = tenant {
+            sqlx::query("INSERT INTO tenant_admissions(attempt_id,limit_micro) VALUES(?,?)")
+                .bind(&id)
+                .bind(limit)
+                .execute(&mut *tx)
+                .await?;
+        }
         journal(&mut tx, &id, "reserve", now, Some(request.exposure), None).await?;
         tx.commit().await?;
         Ok(id)
@@ -477,25 +512,14 @@ impl Ledger {
                 return Err(Error::Missing);
             }
         }
-        let recorded: i64 =
-            sqlx::query_scalar("SELECT newest_day FROM ledger_clock WHERE singleton=1")
-                .fetch_one(&mut *tx)
-                .await?;
-        let day = recorded.max(now / DAY);
-        let exposure = exposure(&mut tx, day, key).await?;
+        let day = current_day(&mut tx, now).await?;
+        let exposure = exposure(&mut tx, day, key.map_or(Scope::Instance, Scope::Key)).await?;
         tx.commit().await?;
         let limit = key.map_or(self.config.instance_limit_micro, |key| {
             self.config.key_limit(key)
         });
-        let available = exposure.available(limit);
-        Ok(Summary {
-            day_utc: day,
-            scope: key.map_or_else(|| "instance".into(), |key| format!("key:{key}")),
-            limit_micro: limit,
-            exposure,
-            remaining_micro: available.max(0) as i64,
-            exhausted: available < 0,
-        })
+        let scope = key.map_or_else(|| "instance".into(), |key| format!("key:{key}"));
+        Ok(Summary::new(scope, day, limit, exposure))
     }
 
     pub(crate) async fn unresolved(
@@ -583,7 +607,7 @@ async fn verify_connection(
     Ok(())
 }
 
-// Keep the two statements static. A nullable key predicate prevents SQLite
+// Keep the statements static. A nullable key predicate prevents SQLite
 // from seeking to the key within each day or state index range.
 macro_rules! exposure_sql {
     ($scope:literal) => {
@@ -607,16 +631,47 @@ macro_rules! exposure_sql {
 
 const INSTANCE_EXPOSURE: &str = exposure_sql!("");
 const KEY_EXPOSURE: &str = exposure_sql!(" AND key_id=?2");
+const TENANT_EXPOSURE: &str =
+    exposure_sql!(" AND key_id IN (SELECT key_id FROM tenant_keys WHERE tenant_id=?2)");
+
+impl Summary {
+    fn new(scope: String, day_utc: i64, limit_micro: i64, exposure: Exposure) -> Self {
+        let available = exposure.available(limit_micro);
+        Self {
+            day_utc,
+            scope,
+            limit_micro,
+            exposure,
+            remaining_micro: available.max(0) as i64,
+            exhausted: available < 0,
+        }
+    }
+}
+
+async fn current_day(connection: &mut SqliteConnection, now: i64) -> Result<i64, Error> {
+    let recorded: i64 = sqlx::query_scalar("SELECT newest_day FROM ledger_clock WHERE singleton=1")
+        .fetch_one(connection)
+        .await?;
+    Ok(recorded.max(now / DAY))
+}
+
+enum Scope<'a> {
+    Instance,
+    Key(&'a str),
+    Tenant(&'a str),
+}
 
 async fn exposure(
     connection: &mut SqliteConnection,
     day: i64,
-    key: Option<&str>,
+    scope: Scope<'_>,
 ) -> Result<Exposure, Error> {
     // Integer SUM fails closed on overflow. Only finalized spend is day-bound.
-    let query = match key {
-        Some(key) => sqlx::query_as(KEY_EXPOSURE).bind(day).bind(key),
-        None => sqlx::query_as(INSTANCE_EXPOSURE).bind(day),
+    let query = match scope {
+        Scope::Instance => sqlx::query_as(INSTANCE_EXPOSURE).bind(day),
+        Scope::Key(key) => sqlx::query_as(KEY_EXPOSURE).bind(day).bind(key),
+        // Include charges incurred before enrollment and before revocation.
+        Scope::Tenant(id) => sqlx::query_as(TENANT_EXPOSURE).bind(day).bind(id),
     };
     Ok(query.fetch_one(connection).await?)
 }

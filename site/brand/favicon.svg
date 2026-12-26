@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <style>@media (prefers-color-scheme: dark) { path { fill: #fff } }</style>
+  <path
+    fill="#000000"
+    transform="translate(51.577, 68.074)"
+    d="M 152.847 119.853 L 152.847 91.102 L 100.288 91.102 L 86.106 76.920 L 142.696 20.331 L 122.365 0.000 L 60.016 62.350 L 0.000 62.350 L 0.000 91.102 L 59.626 91.102 L 88.378 119.853 Z"
+  />
+</svg>

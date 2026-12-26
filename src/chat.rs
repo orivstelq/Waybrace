@@ -6,11 +6,17 @@ use crate::{api_error::ApiError, config::AliasConfig};
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatRequest {
     pub(crate) model: String,
+    #[serde(deserialize_with = "messages")]
     pub(crate) messages: Vec<Message>,
     #[serde(default)]
     pub(crate) stream: bool,
     #[serde(default, deserialize_with = "present_token_count")]
     max_tokens: Option<u32>,
+}
+
+fn messages<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Message>, D::Error> {
+    let objects = Vec::<crate::provider::Object<Message>>::deserialize(de)?;
+    Ok(objects.into_iter().map(|m| m.0).collect())
 }
 
 fn present_token_count<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u32>, D::Error> {

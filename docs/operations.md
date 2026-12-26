@@ -37,6 +37,33 @@ never opens SQLite. Snapshot components are sampled independently. A
 temporarily unavailable database read or an absent latency sample is JSON
 `null`. Budget values come from the financial ledger.
 
+## Browser console
+
+Open `http://127.0.0.1:9098/console/` with the example listener. For a
+custom listener, use its exact literal address and port. Enter the separate
+operations token in the local sign-in form. The console keeps the token
+in page memory and clears it on sign-out or navigation. Use a trusted
+browser profile. Keep this port off reverse proxies and public networks.
+
+Requests filters the configured recent sample, ten rows per page. Select
+an ID suffix for the full ID, ordered events and ledger rows. Earlier
+records may lack duration and the position of downstream commitment.
+A completed HTTP error can have finished delivery. A 200 stream can fail
+after commitment. Open amounts include reservations and uncertain usage.
+
+Routes shows the loaded alias policy and process-local target observations.
+Budgets shows the instance window and up to 50 open dispatches. Use the
+[offline CLI](reference.md#ledger-and-credentials) to investigate or reconcile.
+Keys pages through persisted key metadata, including revoked keys, 16 at a
+time. Key limits and charges are separate from shared tenant limits.
+Refresh samples again. The console has no write controls.
+
+The static files under `/console/` contain no operational data. The additional
+GET endpoints `/v1/routes`, `/v1/unresolved` and `/v1/keys/` require the
+same bearer authorization as snapshots. Use `/v1/keys/after-ID` for the
+next page. The server checks the Host header and rejects foreign browser
+origins. Responses forbid caching, framing and third-party script loading.
+
 ## Metrics
 
 All metrics begin with `waybrace_`. Counter values reset on gateway restart.
@@ -90,7 +117,7 @@ at that deadline. The local fixture verifies OTLP HTTP/protobuf.
 The recorder publishes a bounded queue after connection teardown. Writes use
 one connection with zero busy wait and a 100 ms operation deadline.
 Records have at most 192 events and 64 KiB of serialized JSON. Cleanup runs
-every 10 seconds and deletes only expired operational rows in bounded batches.
+once before readiness and every 10 seconds thereafter and deletes only expired operational rows in bounded batches.
 At capacity new records are dropped until cleanup frees space. The financial
 tables have independent retention and their historical state is preserved.
 
@@ -129,3 +156,16 @@ honors `NO_COLOR`; stale data shows its age and a disconnected state. It has
 at most one live fetch at a time and restores the terminal on normal exit,
 interrupt, or recoverable error. The terminal cannot be restored by a process
 that the operating system terminates without notice.
+
+## Policy audit
+
+A successful authenticated data-plane response includes the model policy
+revision in `x-waybrace-policy`. Reload events use the existing bounded log
+queue. Check the response header after a change since logging can be off
+or messages can be dropped. [Operator steps](policy.md)
+
+Algorithm 2 traces include mock eligibility and derive jitter from request
+identity. The verifier accepts historical algorithm 1 traces under their
+original rules. Verification checks internal consistency for the recorded
+order. It cannot authenticate the trace, recompute cohort assignment from
+a key, prove provider receipt or verify an external invoice.

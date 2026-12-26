@@ -17,3 +17,9 @@
 !scripts/release-notices.py
 !licenses/
 !licenses/*.txt
+
+!site/
+!site/inspect.js
+!site/style.css
+!site/brand/
+!site/brand/favicon.svg

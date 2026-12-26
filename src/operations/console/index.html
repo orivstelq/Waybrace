@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waybrace · Operations</title>
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./style.css">
+<script type="module" src="./app.js"></script>
+</head><body>
+<form id="login" autocomplete="off">
+  <h1>Waybrace operations</h1>
+  <label for="credential">Operations token</label>
+  <input type="password" id="credential" required maxlength="80" autocomplete="off" spellcheck="false">
+  <button class="primary">Connect</button>
+</form>
+<header hidden>
+  <nav aria-label="Operations"><button>Requests</button><button>Routes</button><button>Budgets</button><button>Keys</button></nav>
+  <div class="row"><button id="refresh">Refresh</button><button id="logout">Sign out</button></div>
+</header>
+<p role="status"></p>
+<main></main>
+<section id="details" aria-label="Request details" tabindex="-1"></section>
+</body></html>

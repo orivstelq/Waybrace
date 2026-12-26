@@ -1,6 +1,33 @@
 # Changelog
 
-## v0.1.0 release candidate
+## v1.0.0
+
+- Added a read-only local [operator console](docs/operations.md#browser-console)
+  and a static demo with four recorded mock scenarios. New request records
+  include duration and the position of response commitment.
+- Replaced the previous mark with [outlined Waybrace artwork](docs/branding.md),
+  transparent PNG exports and browser icons. Native archives include the artwork.
+- Retained indexed instance and key budget sums and added a tenant scope.
+  Release the ledger lock explicitly after a successful pool drain.
+
+- Added stable weighted primary selection, explicit fallback-only targets,
+  alias deadlines and request cost ceilings. Added `simulate`, `diff-config`
+  and validated model policy reload on SIGHUP. See [policy](docs/policy.md).
+- Added [tenant pools and paginated usage exports](docs/budgets.md).
+  Migration 3 applies on writable open. Back up first. Once enrolled, keys
+  cannot move between pools. Removing their configuration cannot undo enrollment.
+- Changed the retry contract. Public HTTPS and local Ollama stop on ambiguous
+  dispatch failures including HTTP 429 and 5xx. Remove external automatic
+  retries before using billable routes. Synthetic mocks keep fault retries.
+- Rejected shared commercial provider credentials and positional chat
+  arrays. Kept ambiguous usage out of settlement. Updated Serde and serde_json.
+- New traces use algorithm 2 with deterministic retry jitter and dispatch
+  safety checks. Replay still reads algorithm 1. Older binaries cannot read
+  the new traces.
+- Packaged the loopback demo, component inventory, revision manifest and
+  individual archive checksums. See [installation](docs/install.md).
+
+## v0.1.0
 
 - Added opt-in official HTTPS transport with connection-time DNS filtering,
   Rustls verification, and distinct public and mock credential policies.

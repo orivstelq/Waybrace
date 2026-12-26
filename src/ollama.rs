@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chat::{ChatRequest, Message},
     failure::{Failure, FailureKind as F},
-    provider::{Completion, FinishReason, StreamEvent, UsageEvidence},
+    provider::{Completion, FinishReason, Object, StreamEvent, UsageEvidence},
 };
 
 #[derive(Serialize)]
@@ -98,13 +98,14 @@ impl Reply {
 pub(crate) fn extract_usage(bytes: &[u8]) -> UsageEvidence {
     #[derive(Deserialize)]
     struct Envelope {
+        done: bool,
         prompt_eval_count: Option<u64>,
         eval_count: Option<u64>,
     }
-    let Ok(value) = serde_json::from_slice::<Envelope>(bytes) else {
+    let Ok(Object(value)) = serde_json::from_slice::<Object<Envelope>>(bytes) else {
         return UsageEvidence::Unknown;
     };
-    if value.prompt_eval_count.is_none() && value.eval_count.is_none() {
+    if !value.done || value.prompt_eval_count.is_none() && value.eval_count.is_none() {
         return UsageEvidence::Unknown;
     }
     UsageEvidence::Ollama {
@@ -114,7 +115,7 @@ pub(crate) fn extract_usage(bytes: &[u8]) -> UsageEvidence {
 }
 
 pub(crate) fn complete(bytes: &[u8]) -> Result<Completion, Failure> {
-    let reply: Reply = serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
+    let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
     let (text, finish, usage) = reply.normalize()?;
     Ok(Completion {
         text,
@@ -128,7 +129,7 @@ pub(crate) fn stream_event(
     pending: &mut Option<StreamEvent>,
     evidence: &mut UsageEvidence,
 ) -> Result<Option<StreamEvent>, Failure> {
-    let reply: Reply = serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
+    let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| F::Malformed)?;
     if reply.done == Some(true) {
         *evidence = extract_usage(bytes);
     }
@@ -220,6 +221,18 @@ mod tests {
                 .next(&mut Bytes::from_static(b"1234567890123"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn only_named_terminal_counts_are_evidence() {
+        for body in [
+            r#"{"done":false,"prompt_eval_count":2,"eval_count":3}"#,
+            r#"{"done":true,"prompt_eval_count":2,"eval_count":3,"eval_count":1}"#,
+            r#"[null,null,true,"stop",2,3]"#,
+        ] {
+            assert_eq!(extract_usage(body.as_bytes()), UsageEvidence::Unknown);
+            assert!(complete(body.as_bytes()).is_err());
+        }
     }
 
     #[test]

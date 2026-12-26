@@ -235,3 +235,75 @@ fn config_check_does_not_initialize_or_open_the_ledger() {
     assert!(error.contains("config_invalid_ledger"));
     assert!(!error.contains("sensitive-sentinel"));
 }
+
+#[test]
+fn policy_preview_is_static_and_redacts_non_policy_config() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("gateway.toml");
+    let next = temp.path().join("canary.toml");
+    let base = include_str!("../waybrace.example.toml");
+    fs::write(&path, base).unwrap();
+    let weighted = base
+        .replacen(
+            "model = \"mock-text\"",
+            "model = \"mock-text\", weight_bps=9500",
+            1,
+        )
+        .replacen(
+            "model = \"mock-claude\"",
+            "model = \"mock-claude\", weight_bps=500",
+            1,
+        );
+    fs::write(&next, &weighted).unwrap();
+    let change = waybrace()
+        .args(["diff-config", "--config"])
+        .arg(&path)
+        .arg("--candidate")
+        .arg(&next)
+        .output()
+        .unwrap();
+    let delta: Value = serde_json::from_slice(&change.stdout).unwrap();
+    assert_eq!(delta["changed_aliases"], json!(["demo"]));
+    assert_eq!(delta["restart_required"], false);
+    let run = || {
+        waybrace()
+            .args(["simulate", "--config"])
+            .arg(&next)
+            .args(["--alias", "demo", "--key", "buyer"])
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert_eq!(first.stdout, run().stdout);
+    let route: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(route["revision"], delta["to"]);
+    assert_eq!(route["fallbacks"].as_array().unwrap().len(), 1);
+    assert_eq!(route["fallbacks"][0]["target"], "ollama");
+    assert!(!route.to_string().contains("TOKEN"));
+    assert!(!temp.path().join("waybrace.sqlite3").exists());
+    for invalid in [
+        weighted.replace("9500", "9499"),
+        weighted.replace("9500", "0"),
+        weighted.replace(
+            "[gateway.models.demo]",
+            "[gateway.models.demo]\ndeadline_ms=35001",
+        ),
+        weighted.replace(
+            "[gateway.models.demo]",
+            "[gateway.models.demo]\nmax_cost_micro=-1",
+        ),
+        weighted
+            .replace(
+                "[gateway.models.demo]",
+                "[gateway.models.demo]\nlocal_only=true",
+            )
+            .replace(
+                "endpoint = \"http://127.0.0.1:18081/v1/chat/completions\"",
+                "mode='public_https'\nendpoint='https://api.openai.com/v1/chat/completions'",
+            )
+            + "\n[deployment]\npublic_providers=true\n",
+    ] {
+        fs::write(&next, invalid).unwrap();
+        assert!(!run().status.success());
+    }
+}

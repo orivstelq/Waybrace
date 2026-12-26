@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Route text chat requests, trace retries and track spending with a self-hosted LLM gateway.">
+<title>Waybrace · Recorded demo</title>
+<link rel="icon" href="../brand/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="../brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../brand/apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css">
+<script type="module" src="./demo.js"></script>
+</head><body>
+<header>
+  <a href="../"><img class="brand" width="168" height="54" src="../brand/waybrace-horizontal-black-transparent.svg" alt="Waybrace"></a>
+  <nav aria-label="Main">
+    <a href="../">Overview</a>
+    <a href="../demo/" aria-current="page">Demo</a>
+    <a href="https://github.com/orivstelq/Waybrace/tree/main/docs">Documentation</a>
+    <a href="https://github.com/orivstelq/Waybrace">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>Inspect a recorded request</h1>
+<p>Each recording comes from an isolated Waybrace run with local mock providers and synthetic prices.</p>
+<div class="row"><label for="case">Scenario</label>
+<select id="case">
+<option value="success">Successful settlement</option>
+<option value="rate-fallback">Rate limit, retry and fallback</option>
+<option value="postcommit">Stream interrupted after commitment</option>
+<option value="budget">Budget denial</option>
+</select><button id="reset">Reset</button></div>
+<p role="status"></p>
+<section id="request" aria-label="Recorded request"></section>
+<section id="ledger" aria-label="Budget snapshot"></section>
+</main>
+<footer><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/reference.md">Supported providers</a>
+<a href="https://github.com/orivstelq/Waybrace/releases">Releases</a>
+<a href="https://github.com/orivstelq/Waybrace/blob/main/docs/branding.md">Brand assets</a></footer>
+</body></html>

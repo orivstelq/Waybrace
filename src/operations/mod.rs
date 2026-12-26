@@ -24,7 +24,7 @@ use crate::{
 use metrics::{Metrics, observe};
 use replay::{Delivery, Event, Evidence, Financial, Trace};
 
-const TARGET: &str = "waybrace::operational";
+pub(crate) const TARGET: &str = "waybrace::operational";
 
 pub(crate) struct Telemetry {
     pub(crate) started: Instant,
@@ -34,17 +34,16 @@ pub(crate) struct Telemetry {
 }
 
 impl Telemetry {
-    pub(crate) fn new(
+    pub(crate) async fn new(
         settings: &config::Settings,
         database: &crate::ledger::Ledger,
     ) -> Result<(Arc<Self>, store::Workers), prometheus::Error> {
         let metrics = Metrics::new()?;
         let mut workers = store::Workers::default();
-        let writer = settings
-            .operations
-            .as_ref()
-            .and_then(|o| o.records)
-            .map(|cfg| store::start(database, cfg, &metrics, &mut workers));
+        let writer = match settings.operations.as_ref().and_then(|o| o.records) {
+            Some(cfg) => Some(store::start(database, cfg, &metrics, &mut workers).await),
+            None => None,
+        };
         let export = settings
             .otlp
             .as_ref()
@@ -206,6 +205,7 @@ impl RequestObservation {
         if let Ok(mut slot) = self.trace.lock()
             && let Some(trace) = slot.as_mut()
         {
+            trace.committed_after = Some(trace.events.len());
             trace.committed = true;
             trace.http_status = Some(status);
         }
@@ -255,6 +255,7 @@ impl RequestObservation {
         if let (Some(writer), Ok(mut slot)) = (&self.telemetry.writer, self.trace.lock())
             && let Some(mut trace) = slot.take()
         {
+            trace.duration_ns = Some(replay::nanos(duration));
             trace.delivery = Some(outcome);
             if writer.try_send(trace).is_err() {
                 self.telemetry

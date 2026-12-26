@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -120,7 +121,7 @@ class Lab:
         self.bin = executable
         self.directory = directory
         self.gateway = self.mock = None
-        self.env = dict(os.environ, TOKIO_WORKER_THREADS="4",
+        self.env = dict(PATH=os.defpath, HOME=str(directory), TOKIO_WORKER_THREADS="4",
                         WAYBRACE_MOCK_TOKEN=token("wb_mock_"),
                         WAYBRACE_ANTHROPIC_MOCK_TOKEN=token("wb_anthropic_"),
                         WAYBRACE_OPERATIONS_TOKEN=token("wb_ops_"))
@@ -175,6 +176,16 @@ concurrency=1
         if scenario == "budget":
             config = config.replace("instance_limit_micro = 100000", "instance_limit_micro = 1")
             self.options = ()
+        # A locally edited deployment example must never turn a fixture into
+        # a public provider call, a private bind or a write to an existing ledger.
+        parsed = tomllib.loads(config)
+        endpoints = {t["endpoint"] for t in parsed["gateway"]["targets"].values()}
+        fixtures = {f"http://127.0.0.1:{self.mock_port}{path}"
+                    for path in ("/v1/chat/completions", "/v1/messages", "/api/chat")}
+        if (endpoints != fixtures or parsed.get("deployment", {}).get("public_providers")
+                or parsed.get("deployment", {}).get("trusted_tls_proxy")
+                or parsed["ledger"]["path"] != "waybrace.sqlite3"):
+            raise ValueError("Restore the original loopback example before running the lab")
         self.config.write_text(config)
 
     def command(self, command, *args, configured=True):
@@ -209,6 +220,26 @@ concurrency=1
         stop(self.gateway)
         assert self.gateway.returncode == 0
         self.gateway = None
+
+    def stop_and_measure_peak(self):
+        # Reap this one process so CLI tools, the mock and prior repetitions
+        # cannot contaminate the lifetime high-water mark.
+        if sys.platform not in {"darwin", "linux"}:
+            self.stop_gateway()
+            return None
+        child = self.gateway
+        child.terminate()
+        deadline = time.monotonic() + WAIT
+        while child.returncode is None:
+            pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+            if pid:
+                child.returncode = os.waitstatus_to_exitcode(status)
+                self.stop_gateway()
+                return usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Gateway exceeded shutdown deadline")
+            time.sleep(.01)
+        raise RuntimeError("Gateway stopped before resource measurement")
 
     def chat(self, alias="demo", stream=False, *, key=None, **options):
         return request(self.data_port, "/v1/chat/completions", key or self.key,
@@ -324,8 +355,18 @@ def scenarios(executable, *, only=None):
 
 def stress(executable, samples, workers):
     with lab(executable, constrained=True) as f:
+        budget_probe = None
         def run(index):
-            if index % 7 == 0:
+            nonlocal budget_probe
+            if index == 1:
+                # A valid 4 KiB input costs more to reserve than the entire
+                # 3,500 microdollar fixture budget even before concurrent work.
+                data = payload("demo", False).replace(PROMPT.encode(), b"x" * 4096)
+                response = request(f.data_port, "/v1/chat/completions", f.key, data=data)
+                assert response.status == 403 and response.request_id
+                assert json.loads(response.data)["error"]["code"] == "budget_exceeded"
+                budget_probe = response.request_id
+            elif index % 7 == 0:
                 response = f.chat(key=f.limited_key)
             else:
                 model = ("fallback-demo","demo","anthropic-demo","ollama-demo")[index%4]
@@ -346,7 +387,10 @@ def stress(executable, samples, workers):
             monitor: Future = pool.submit(poll, finished)
             start = time.monotonic()
             try:
-                outcomes = Counter(pool.map(run, range(samples)))
+                # Give the budget probe a request slot before saturating all
+                # 16 slots. Otherwise a capacity denial can mask this check.
+                outcomes = Counter(pool.map(run, range(8)))
+                outcomes.update(pool.map(run, range(8, samples)))
             finally:
                 finished.set()
             monitor.result(timeout=WAIT)
@@ -363,6 +407,7 @@ def stress(executable, samples, workers):
         assert all(snap[key] == 0 for key in ("active_requests","active_streams","active_attempts"))
         assert all(not target["acquired"] for target in snap["targets"])
         rows, actual, marked = f.attributable()
+        assert budget_probe and not any(row["request_id"] == budget_probe for row in rows)
         assert outcomes["success"] and outcomes["budget_exceeded"]
         assert outcomes["rate_limit_exhausted"] or outcomes["key_capacity_exhausted"]
         assert not outcomes["ledger_unavailable"], outcomes
@@ -434,7 +479,7 @@ def measurements(executable, samples, repetitions, workers):
                 first = [r.first_event for r in completed if r.first_event is not None]
                 rss = subprocess.check_output(["ps","-p",str(f.gateway.pid),"-o","rss="],
                                               text=True,timeout=WAIT).strip()
-                f.stop_gateway()
+                peak = f.stop_and_measure_peak()
                 rows, actual, marked = f.attributable() if mode!="direct" else ([],f.mock_count(),0)
                 assert actual-before == len(completed) or mode!="direct"
                 size = sum(p.stat().st_size for p in f.directory.glob("waybrace.sqlite3*") if p.is_file())
@@ -443,6 +488,7 @@ def measurements(executable, samples, repetitions, workers):
                              "accepted":len(completed),"statuses":dict(statuses),"completion_rps":round(len(completed)/elapsed,1),
                              "latency_ms":{f"p{n}":percentile([r.elapsed for r in completed],n) for n in (50,95,99)},
                              "first_event_ms":{f"p{n}":percentile(first,n) for n in (50,95,99)} if first else None,
+                             "peak_gateway_rss_kib":peak,
                              "post_workload_gateway_rss_kib":int(rss),"measured_gateway_cpu_seconds":round(cpu_used,3),"db_bytes":size,"upstream_received":actual-before,
                              "total_run_markers_including_warmup":marked})
     processor = platform.processor()
@@ -450,8 +496,11 @@ def measurements(executable, samples, repetitions, workers):
         processor = subprocess.check_output(["sysctl","-n","machdep.cpu.brand_string"],text=True).strip()
     return {"synthetic":True,"system":platform.system(),"os":platform.mac_ver()[0] or platform.release(),
             "arch":platform.machine(),"cpu":processor,"available_cores":os.cpu_count(),
-            "rustc":subprocess.check_output(["rustc","--version"],text=True).strip(),
-            "build_profile":"release (caller-supplied binary)","runs":runs}
+            "binary_sha256":hashlib.sha256(executable.read_bytes()).hexdigest(),
+            "version":subprocess.check_output([executable, "--version"],text=True,timeout=WAIT).strip(),
+            "python":platform.python_version(),"tokio_workers":4,"warmup_requests":12,
+            "peak_method":"wait4 ru_maxrss for gateway lifetime on Linux and macOS",
+            "runs":runs}
 
 
 def demo(executable, top):
@@ -479,7 +528,8 @@ def demo(executable, top):
         assert json.loads(replay)["status"]=="ok"
         print("Inspection",inspected["trace_status"],"and replay",replay.decode().strip())
         if top:
-            subprocess.run([executable,"top","--config",f.config],env=f.env,check=True)
+            terminal = {key: os.environ[key] for key in ("TERM", "NO_COLOR") if key in os.environ}
+            subprocess.run([executable,"top","--config",f.config],env=f.env | terminal,check=True)
         f.stop_gateway()
         for _ in range(2):
             f.command("ledger","reconcile","--attempt",attempt["id"],"--charge-micro","0","--reason","operator-waiver")
@@ -491,9 +541,12 @@ def demo(executable, top):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Run the release lab without Python optimization to enable checks")
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode",choices=("scenarios","stress","benchmark","demo"))
-    parser.add_argument("--bin",type=Path,default=ROOT/"target/release/waybrace")
+    default_bin = ROOT/"waybrace" if (ROOT/"BUILD.json").is_file() else ROOT/"target/release/waybrace"
+    parser.add_argument("--bin",type=Path,default=default_bin)
     parser.add_argument("--samples",type=int,default=None)
     parser.add_argument("--workers",type=int,default=None)
     parser.add_argument("--repetitions",type=int,default=3)
