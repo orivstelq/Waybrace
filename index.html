@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Route text chat requests, trace retries and track spending with a self-hosted LLM gateway.">
+<title>Waybrace · Self-hosted LLM gateway</title>
+<link rel="icon" href="./brand/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="./brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./brand/apple-touch-icon.png">
+<link rel="stylesheet" href="./style.css">
+
+</head><body>
+<header>
+  <a href="./"><img class="brand" width="168" height="54" src="./brand/waybrace-horizontal-black-transparent.svg" alt="Waybrace"></a>
+  <nav aria-label="Main">
+    <a href="./" aria-current="page">Overview</a>
+    <a href="./demo/">Demo</a>
+    <a href="https://github.com/orivstelq/Waybrace/tree/main/docs">Documentation</a>
+    <a href="https://github.com/orivstelq/Waybrace">GitHub</a>
+  </nav>
+</header>
+<main>
+<section class="hero">
+<h1>An LLM gateway you control.</h1>
+<p>Route text chat requests to OpenAI, Anthropic or local Ollama. Inspect retries and track spending on your own host.</p>
+<div class="row"><a class="action primary" href="./demo/">Try demo</a><a class="action" href="#install">Install</a></div>
+</section>
+<figure>
+<img src="./requests.png" alt="Waybrace Requests console showing recorded mock traffic, attempt counts, charges and open exposure." width="1184" height="624">
+<figcaption>Local operator console with synthetic requests</figcaption>
+</figure>
+<section id="install">
+<h2>Run Waybrace locally</h2>
+<p><a href="https://github.com/orivstelq/Waybrace/releases/tag/v1.0.0">Download a native archive</a> for Apple Silicon or Linux x86-64.</p>
+<p>With Rustup, a C toolchain, CMake and Python 3.11 or later, build from source and run the isolated demo.</p>
+<pre><code>git clone --branch v1.0.0 https://github.com/orivstelq/Waybrace.git
+cd Waybrace
+cargo build --release --locked
+python3 scripts/release_lab.py demo</code></pre>
+<p>The demo creates a temporary ledger and test keys, sends buffered and streaming requests to loopback mocks, then shuts down. No provider account is required.</p>
+<p><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/quickstart.md">Configure a persistent gateway</a></p>
+</section></main>
+<footer><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/reference.md">Supported providers</a>
+<a href="https://github.com/orivstelq/Waybrace/releases">Releases</a>
+<a href="https://github.com/orivstelq/Waybrace/blob/main/docs/branding.md">Brand assets</a></footer>
+</body></html>
