@@ -86,7 +86,12 @@ def public(browser, base):
         assert page.goto(base).ok
         assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
         fits(page)
-        page.get_by_role("link",name="Try demo").click()
+        release = page.get_by_role("link", name="Download Waybrace v1.1.0")
+        assert release.get_attribute("href") == "https://github.com/orivstelq/Waybrace/releases/tag/v1.1.0"
+        assert "git clone --branch v1.1.0" in page.locator("pre").inner_text()
+        page.get_by_role("link",name="Try demo").focus()
+        page.keyboard.press("Enter")
+        page.wait_for_url(base + "demo/")
         assert page.url == base + "demo/"
         assert page.reload().ok
         for scenario, text in [("success", "provider completed"), ("rate-fallback", "throttled"),

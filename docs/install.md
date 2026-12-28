@@ -1,7 +1,11 @@
 # Install Waybrace
 
 Download the archive for your host and its matching `.sha256` sidecar
-from the [Waybrace releases](https://github.com/orivstelq/Waybrace/releases).
+from [Waybrace v1.1.0](https://github.com/orivstelq/Waybrace/releases/tag/v1.1.0).
+Before opening a v1.0.0 ledger, stop the gateway and
+[back up the database](recovery.md#upgrade-from-v100). Migration 4 adds
+duplicate-dispatch guards on the first writable open. Keep the original
+backup for recovery. Never run an older binary against the upgraded file.
 Use an empty directory. Verify the checksum before extracting. A checksum
 detects damage but cannot authenticate an untrusted download.
 

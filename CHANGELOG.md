@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 (unreleased)
+## v1.1.0
 
 - Claim optional [Idempotency-Key](docs/reference.md#duplicate-dispatch-guard)
   identifiers transactionally by gateway key. Return 409 on reuse within

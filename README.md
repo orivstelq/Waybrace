@@ -17,8 +17,8 @@ Prometheus metrics and optional local OTLP export.
 
 ## Local multi-provider quickstart
 
-The [published releases](https://github.com/orivstelq/Waybrace/releases)
-have their own installation instructions. To build from source, use
+[Download v1.1.0](https://github.com/orivstelq/Waybrace/releases/tag/v1.1.0)
+and [verify the archive](docs/install.md). To build from source, use
 Rustup, CMake and a native C toolchain from the checkout.
 
 ```sh
@@ -48,8 +48,8 @@ from the checkout. The pinned compiler is Rust 1.100.1.
 
 ![Requests in the local console during a synthetic run](site/requests.png)
 
-The [recorded demo](https://orivstelq.github.io/Waybrace/demo/) shows published mock recordings. The local source also covers duplicate
-rejection and tenant overload.
+The [recorded demo](https://orivstelq.github.io/Waybrace/demo/) shows six synthetic
+scenarios including duplicate rejection and tenant overload.
 It runs independently of the authenticated local console.
 
 | Task | Guide |
@@ -82,12 +82,14 @@ It runs independently of the authenticated local console.
 
 ## Upgrading from v1.0.0
 
-The v1.1.0 candidate applies migration 4 on writable open. Stop Waybrace
+Waybrace v1.1.0 applies migration 4 on writable open. Stop Waybrace
 and [back up the ledger](docs/recovery.md) first. Existing clients can omit
 the header. To protect a submission, use one random `Idempotency-Key` per
 operation under the same gateway key. A duplicate at reservation returns
 409 without replaying the original response. Pending liabilities keep the
-guard open. Tenant concurrency caps are opt-in and require a restart.
+guard open. Resolved identifiers expire after 24 hours. Each key can
+retain [16,384 identifiers](docs/reference.md#duplicate-dispatch-guard).
+Tenant concurrency caps are opt-in and require a restart.
 
 ## Upgrading from v0.1.0
 

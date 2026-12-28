@@ -31,14 +31,22 @@
 </figure>
 <section id="install">
 <h2>Run Waybrace locally</h2>
-<p><a href="https://github.com/orivstelq/Waybrace/releases/tag/v1.0.0">Download a native archive</a> for Apple Silicon or Linux x86-64.</p>
+<p><a href="https://github.com/orivstelq/Waybrace/releases/tag/v1.1.0">Download Waybrace v1.1.0</a> for Apple Silicon macOS or Linux x86-64 (glibc 2.36+).
+<a href="https://github.com/orivstelq/Waybrace/blob/main/docs/install.md">Verify the archive</a> and
+<a href="https://github.com/orivstelq/Waybrace/blob/main/docs/recovery.md">back up existing ledgers</a> before migration 4.</p>
 <p>With Rustup, a C toolchain, CMake and Python 3.11 or later, build from source and run the isolated demo.</p>
-<pre><code>git clone --branch v1.0.0 https://github.com/orivstelq/Waybrace.git
+<pre><code>git clone --branch v1.1.0 https://github.com/orivstelq/Waybrace.git
 cd Waybrace
 cargo build --release --locked
 python3 scripts/release_lab.py demo</code></pre>
 <p>The demo creates a temporary ledger and test keys, sends buffered and streaming requests to loopback mocks, then shuts down. No provider account is required.</p>
 <p><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/quickstart.md">Configure a persistent gateway</a></p>
+</section>
+<section>
+<h2>What changed in v1.1.0</h2>
+<p>Use <code>Idempotency-Key</code> to block duplicate submissions under one gateway key. A duplicate at reservation returns HTTP 409 without replaying a response. Limit concurrent work across keys in a tenant. The <a href="./demo/">six recorded mock scenarios</a> include both controls.</p>
+<p>In five paired Apple M2 loopback runs, median ledger contention p99 fell from 77.982 to 12.424 ms at 16 workers. Median p50 increased from 8.505 to 11.059 ms. With tracing at eight workers, throughput rose from 612.9 to 1,260.9 completions/s.</p>
+<p>These synthetic measurements cover a local mock provider. <a href="https://github.com/orivstelq/Waybrace/blob/main/docs/v1.1-verification.md#performance">See the workload, guard overhead and raw measurements</a>.</p>
 </section></main>
 <footer><a href="https://github.com/orivstelq/Waybrace/blob/main/docs/reference.md">Supported providers</a>
 <a href="https://github.com/orivstelq/Waybrace/releases">Releases</a>
