@@ -75,7 +75,11 @@ gh workflow run candidate.yml --ref "$branch" -f candidate="$candidate"
 The workflow checks the supplied SHA against the triggering commit and
 checkout. It builds with the pinned Debian Bookworm images, tests the
 unprivileged runtime against loopback mocks and extracts the binary,
-notices and inventory to package the same executable. Updates from Debian
+notices and inventory to package the same executable. Before upload it
+checks dynamic dependencies and glibc symbol versions, verifies both
+historical Linux archives against pinned SHA-256 values, runs the upgrade
+drills below and exercises the extracted scenarios, stress and benchmark
+commands. Updates from Debian
 package repositories can vary between builds. Archive normalization alone
 does not establish reproducible native builds.
 

@@ -138,6 +138,10 @@ def main(image, mode):
                 try:
                     ready(gateway,"Listening on ")
                     if mode=="host":
+                        assert request(data_port,"/v1/models",None).status==401
+                        assert request(data_port,"/v1/models",key).status==200
+                        assert request(ops_port,"/v1/snapshot",key).status==401
+                        assert request(ops_port,"/v1/snapshot",env["WAYBRACE_OPERATIONS_TOKEN"]).status==200
                         reply=request(data_port,"/v1/chat/completions",key,data=payload("demo",False))
                         assert reply.status==200 and json.loads(reply.data)["usage"]["total_tokens"]==8
                     else:
