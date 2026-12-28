@@ -281,3 +281,21 @@ Tenant limits share the existing SQLite reservation transaction. Permanent
 key bindings make revocation and replacement auditable. A separate mutable
 balance cache would need independent crash recovery. Querying financial
 history at admission instead can become expensive as the ledger grows.
+
+## V1.1 duplicate dispatch
+
+A gateway request ID identifies one admission. It cannot associate a
+client's next POST with an interrupted call. Hash a validated client
+identifier with domain separation and the authenticated key ID. Claim
+that digest in the first reservation's immediate transaction. A unique
+constraint serializes competing claims. Keeping the second marker commit
+preserves proof of non-dispatch on recovery. Later attempts belong to the
+same schedule and keep their own reservations.
+
+Migration 4 uses state-transition triggers so normal release, recovery and
+offline reconciliation share one retention rule. A later successful fallback
+cannot expire an earlier uncertain liability. The reverse dependency is
+absent. Deleting a guard never mutates an attempt. The count bound is per
+active identity so one client cannot evict another's records. No prompts,
+responses or plaintext identifiers are needed. A conflict conveys no result
+from the first POST. [API contract](reference.md#duplicate-dispatch-guard)

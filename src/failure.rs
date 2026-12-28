@@ -21,6 +21,8 @@ pub(crate) enum FailureKind {
     Cancelled,
     Internal,
     Budget,
+    Duplicate,
+    GuardCapacity,
     Ledger,
 }
 
@@ -61,6 +63,8 @@ impl FailureKind {
             Self::Cancelled => "cancelled",
             Self::Internal => "internal",
             Self::Budget => "budget",
+            Self::Duplicate => "duplicate_request",
+            Self::GuardCapacity => "idempotency_capacity_exhausted",
             Self::Ledger => "ledger",
         }
     }
@@ -75,7 +79,12 @@ impl FailureKind {
     pub(crate) fn stops_routing(self) -> bool {
         matches!(
             self,
-            Self::Cancelled | Self::Internal | Self::Ledger | Self::Budget
+            Self::Cancelled
+                | Self::Internal
+                | Self::Ledger
+                | Self::Budget
+                | Self::Duplicate
+                | Self::GuardCapacity
         )
     }
 
@@ -99,6 +108,8 @@ impl FailureKind {
             Self::Timeout => ApiError::UpstreamTimeout,
             Self::Internal => ApiError::Internal,
             Self::Budget => ApiError::BudgetExceeded,
+            Self::Duplicate => ApiError::Duplicate,
+            Self::GuardCapacity => ApiError::GuardCapacity,
             Self::Ledger => ApiError::LedgerUnavailable,
             Self::Authentication
             | Self::Capability

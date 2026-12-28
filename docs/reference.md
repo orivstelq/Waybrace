@@ -255,3 +255,39 @@ Supported reconciliation reasons are `provider-confirmed`,
 are rejected. Lists accept an exclusive `--after` cursor and a limit up
 to 200. No unresolved attempts are deleted automatically. Live commercial behavior, physical power-loss durability, and exact provider invoices remain unverified.
 [V1 specification](../SPEC.md)
+
+## Duplicate-dispatch guard
+
+On chat POSTs, optionally send one `Idempotency-Key` header containing
+1–128 case-sensitive ASCII letters, digits or `_.:-`. Use a fresh random
+value per logical operation and keep it unchanged across submissions. Never
+put a prompt, secret or customer detail in it. Omission keeps the original
+behavior. Model discovery ignores the header.
+
+| Situation | Result |
+| --- | --- |
+| Invalid, repeated or comma-joined header | HTTP 400 `invalid_idempotency_key` after authentication |
+| First successful reservation | Claim the identifier for the authenticated key and the entire routing schedule |
+| Parallel submission, interrupted stream, ambiguous dispatch or completed operation in retention | HTTP 409 `duplicate_request` with `x-should-retry: false` at reservation. No response replay, even for identical input |
+| Validation, capacity or budget failure before a reservation commits | No new claim. Existing authorization, limits, breaker and routing checks can reject a duplicate before lookup |
+| First reservation released without a dispatch marker | Immediately reusable after durable release, including startup recovery |
+| All attempts settled or reconciled | Reusable 86,400 wall-clock seconds after the last financial close |
+| Any pending or uncertain attempt | Blocks reuse until resolved, even after restart or day rollover |
+| 16,384 retained identifiers for one key | New guarded work fails with HTTP 503 `idempotency_capacity_exhausted`. Existing claims remain protected |
+| SQLite unavailable or out of space | Fail closed under the normal ledger error and recovery rules |
+
+The same identifier covers changed bodies, aliases and streaming choices
+under one gateway key. Other keys, even in the same pool, are independent.
+A valid duplicate consumes a rate token before lookup. Budget denial rolls
+back the claim. An interrupted database operation can leave a reservation
+pending until restart. Even a connector failure can leave an unresolved
+marker. The guard does not change [internal retry rules](policy.md).
+
+Expiration uses the host clock. Clock jumps can shorten or extend the
+window for closed work. Storage is reclaimed lazily on guarded admission
+for that key, checking the requested identifier plus up to 32 expired rows.
+Permanent revocation removes that key's guards and preserves financial
+history. Never work around an ambiguous result by rotating keys or omitting
+the header. The boundary is one authoritative ledger and identity. Reusing
+an expired identifier, losing the ledger or restoring an old backup can
+permit another dispatch. There is no provider-side exactly-once guarantee.

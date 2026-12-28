@@ -79,7 +79,7 @@ class Reply(NamedTuple):
     aborted: bool
 
 
-def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=False):
+def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=False, guard=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=WAIT)
     start = time.monotonic()
     first = None
@@ -87,6 +87,8 @@ def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=F
     body = bytearray()
     try:
         headers = {"Authorization": "Bearer " + key} if key else {}
+        if guard is not None:
+            headers["Idempotency-Key"] = guard
         if data is not None:
             headers["Content-Type"] = "application/json"
         connection.request("GET" if data is None else "POST", path, data, headers)
@@ -117,7 +119,7 @@ def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=F
 
 class Lab:
     def __init__(self, executable, directory, *, scenario=None, paced=False, constrained=False,
-                 observe=True, records=True, delay=1050, seed=42):
+                 observe=True, records=True, delay=1050, seed=42, pooled=False):
         self.bin = executable
         self.directory = directory
         self.gateway = self.mock = None
@@ -169,6 +171,16 @@ rate_per_second=1
 burst=3
 concurrency=1
 '''
+        self.pooled = pooled
+        if pooled:
+            config += """
+[ledger.tenants.alpha]
+keys=["synthetic","sibling"]
+limit_micro=50000
+[ledger.tenants.beta]
+keys=["peer"]
+limit_micro=50000
+"""
         if paced:
             config = config.replace("attempts = 2", "attempts = 2\nconcurrency = 1")
         if scenario == "recovery":
@@ -204,8 +216,16 @@ concurrency=1
         ready(self.mock, "Mock listening on ")
         self.key = self.command("keys", "create", "--id", "synthetic",
             *(p for alias in ALIASES for p in ("--alias", alias))).decode().strip()
+        if self.pooled:
+            self.sibling, self.peer = [
+                self.command("keys", "create", "--id", name, "--alias", "demo").decode().strip()
+                for name in ("sibling", "peer")
+            ]
         self.command("keys", "import")
-        with self.log_path.open("wb") as diagnostics:
+        self.serve()
+
+    def serve(self):
+        with self.log_path.open("ab") as diagnostics:
             self.gateway = subprocess.Popen([self.bin,"serve","--config",self.config],
                 env=self.env, stdout=subprocess.PIPE, stderr=diagnostics)
         ready(self.gateway, "Listening on ")
@@ -311,6 +331,46 @@ CASES = (
 )
 
 
+def guarded_scenarios(executable):
+    results = []
+    with lab(executable, pooled=True) as f:
+        tag = "synthetic.guard:1"
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            replies = list(pool.map(lambda _: f.chat(guard=tag), range(8)))
+        assert Counter(r.status for r in replies) == {200:1, 409:7}
+        assert f.mock_count() == 1
+        assert f.chat(key=f.sibling, guard=tag).status == 200
+        assert f.chat(key=f.peer, guard=tag).status == 200
+        f.stop_gateway()
+        f.command("keys","revoke","--id","sibling")
+        f.serve()
+        assert f.chat(key=f.sibling, guard=tag).status == 401
+        for key in (f.key, f.peer):
+            assert f.chat(key=key, guard=tag).status == 409
+        f.stop_gateway()
+        rows, actual, marked = f.attributable()
+        assert actual == marked == len(rows) == 3 and all(r["state"] == "settled" for r in rows)
+        assert tag.encode() not in f.log_path.read_bytes()
+        assert tag.encode() not in (f.directory/"waybrace.sqlite3").read_bytes()
+        results.append({"scenario":"guard-race", "duplicates":7, "keys":3,
+                        "dispatches":actual, "markers":marked, "blocked_after_restart":2})
+    for fault, expected in [("postcommit",1), ("unknown-usage",1), ("cancellation",1), ("retry",2)]:
+        with lab(executable, scenario=fault, delay=120 if fault=="postcommit" else 1050) as f:
+            reply = f.chat(stream=fault in ("postcommit","cancellation"), first_only=fault=="cancellation",
+                           guard="same")
+            assert reply.status == 200 and reply.aborted == (fault=="postcommit")
+            f.stop_gateway()
+            f.serve()
+            assert f.chat(guard="same").status == 409
+            rows, actual, marked = f.attributable()
+            assert actual == marked == len(rows) == expected
+            assert rows[0]["state"] == "uncertain"
+            assert f.snapshot()["budget"]["unresolved_micro"] == rows[0]["reserved_micro"]
+            results.append({"scenario":"guard-"+fault, "dispatches":actual, "markers":marked,
+                            "ledger":[r["state"] for r in rows], "restart_status":409})
+    return results
+
+
 def scenarios(executable, *, only=None):
     results = []
     for scenario, alias, streaming, status, dispatches, aborted in CASES:
@@ -350,6 +410,8 @@ def scenarios(executable, *, only=None):
                 assert rows[0]["state"] in {"dispatched","uncertain"}
             results.append({"scenario":scenario,"status":status,"dispatches":actual,
                             "ledger":[row["state"] for row in rows]})
+    if only is None:
+        results.extend(guarded_scenarios(executable))
     return results
 
 

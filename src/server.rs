@@ -157,6 +157,7 @@ impl Gateway {
         });
         RequestContext {
             request_id,
+            guard: None,
             started,
             observation,
             deadline: started + self.routing.timeouts.request,
@@ -184,6 +185,32 @@ async fn models(
     Ok(Json(json!({"object": "list", "data": models})))
 }
 
+fn dispatch_guard(
+    headers: &axum::http::HeaderMap,
+    key_id: &str,
+) -> Result<Option<[u8; 32]>, ApiError> {
+    use sha2::{Digest, Sha256};
+
+    let mut values = headers.get_all("idempotency-key").iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let value = value.to_str().map_err(|_| ApiError::InvalidGuard)?;
+    if values.next().is_some() || !crate::config::identifier(value, 128) {
+        return Err(ApiError::InvalidGuard);
+    }
+    // Domain separation also prevents correlation of identifiers across keys.
+    Ok(Some(
+        Sha256::new()
+            .chain_update(b"waybrace/guard/1\0")
+            .chain_update(key_id)
+            .chain_update(b"\0")
+            .chain_update(value)
+            .finalize()
+            .into(),
+    ))
+}
+
 async fn chat(
     State(gateway): State<Arc<Gateway>>,
     Extension(scope): Extension<RequestScope>,
@@ -193,6 +220,7 @@ async fn chat(
     if !has_media_type(request.headers(), "application/json") {
         return Err(ApiError::InvalidRequest);
     }
+    let guard = dispatch_guard(request.headers(), key_id)?;
     let limits = gateway.routing.limits;
     let body = timeout_at(
         scope.context.deadline,
@@ -224,6 +252,7 @@ async fn chat(
         return Err(ApiError::InvalidRequest);
     }
     let mut context = scope.context.clone();
+    context.guard = guard;
     context.deadline = context.started + alias.deadline;
     if Instant::now() >= context.deadline {
         return Err(ApiError::RequestTimeout);

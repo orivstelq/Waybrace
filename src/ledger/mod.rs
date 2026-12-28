@@ -1,3 +1,4 @@
+mod guard;
 mod keys;
 mod tenants;
 #[cfg(test)]
@@ -53,6 +54,10 @@ pub(crate) enum Error {
     Timeout,
     #[error("Budget exceeded.")]
     BudgetExceeded,
+    #[error("Duplicate guarded request.")]
+    Duplicate,
+    #[error("Dispatch guard capacity exceeded.")]
+    GuardCapacity,
     #[error("The ledger identity or evidence conflicts with existing state.")]
     Conflict,
     #[error("Invalid ledger entry, adjustment, or key policy.")]
@@ -80,6 +85,7 @@ pub(crate) struct Ledger {
 
 pub(crate) struct Reservation<'a> {
     pub(crate) request_id: &'a str,
+    pub(crate) guard: Option<&'a [u8; 32]>,
     pub(crate) ordinal: usize,
     pub(crate) key: &'a str,
     pub(crate) target: &'a str,
@@ -277,6 +283,11 @@ impl Ledger {
         .await?;
         if !active {
             return Err(Error::Invalid);
+        }
+        if request.ordinal == 1
+            && let Some(digest) = request.guard
+        {
+            guard::claim(&mut tx, request.key, digest, request.request_id, now).await?;
         }
         let wall_day = now / DAY;
         let day=sqlx::query_scalar!("UPDATE ledger_clock SET newest_day=max(newest_day,?) WHERE singleton=1 RETURNING newest_day AS \"newest_day!: i64\"",wall_day)

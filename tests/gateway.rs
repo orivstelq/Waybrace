@@ -2125,7 +2125,12 @@ async fn m3_real_gateway_crash_after_dispatch_stream_commit_and_settlement() {
     for stage in ["dispatch", "stream", "settled"] {
         let mut server = Gateway::start(&priced_legacy(10)).await;
         let streaming = stage == "stream";
-        let call = tokio::spawn(server.chat(chat_input(streaming)).send());
+        let guarded = || {
+            server
+                .chat(chat_input(streaming))
+                .header("Idempotency-Key", "crash-1")
+        };
+        let call = tokio::spawn(guarded().send());
         let (mut upstream, _) = server.upstream().await;
         let mut response = None;
         if streaming {
@@ -2145,6 +2150,17 @@ async fn m3_real_gateway_crash_after_dispatch_stream_commit_and_settlement() {
         drop(response);
         drop(upstream);
         server.restart().await;
+        assert_error(
+            server
+                .chat(chat_input(false))
+                .header("Idempotency-Key", "crash-1")
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::CONFLICT,
+            "duplicate_request",
+        )
+        .await;
         let after = server.attempts().await;
         assert_eq!(after.len(), 1);
         assert_eq!(before[0].request_id, after[0].request_id);
@@ -3075,7 +3091,12 @@ async fn ambiguous_real_ollama_attempt_never_retries_or_advances() {
         .into_iter()
         .enumerate()
     {
-        let call = tokio::spawn(gateway.chat(chat_input(scenario == "early_stream")).send());
+        let call = tokio::spawn(
+            gateway
+                .chat(chat_input(scenario == "early_stream"))
+                .header("Idempotency-Key", scenario)
+                .send(),
+        );
         let (mut socket, _, _) = read_mock(&primary).await;
         match scenario {
             "eof" => drop(socket),
@@ -3100,6 +3121,17 @@ async fn ambiguous_real_ollama_attempt_never_retries_or_advances() {
         };
         assert!(response.status().is_server_error());
         assert_eq!(response.headers()["x-should-retry"], "false");
+        assert_error(
+            gateway
+                .chat(chat_input(false))
+                .header("Idempotency-Key", scenario)
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::CONFLICT,
+            "duplicate_request",
+        )
+        .await;
         let rows = gateway.attempts().await;
         assert_eq!(rows.len(), index + 1);
         assert!(
@@ -3109,11 +3141,27 @@ async fn ambiguous_real_ollama_attempt_never_retries_or_advances() {
     }
     // Refusal while establishing a new connection is provably before the POST.
     drop(primary);
-    let call = tokio::spawn(gateway.chat(chat_input(false)).send());
+    let call = tokio::spawn(
+        gateway
+            .chat(chat_input(false))
+            .header("Idempotency-Key", "connect")
+            .send(),
+    );
     let (mut socket, _) = gateway.upstream().await;
     send_open(&mut socket).await;
     assert_eq!(call.await.unwrap().unwrap().status(), StatusCode::OK);
     assert_eq!(gateway.attempts().await.last().unwrap().target, "openai");
+    assert_error(
+        gateway
+            .chat(chat_input(false))
+            .header("Idempotency-Key", "connect")
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CONFLICT,
+        "duplicate_request",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -3394,4 +3442,106 @@ async fn reloaded_alias_deadline_closes_stalled_provider_without_fallback() {
     }
     fixture.no_more().await;
     assert_eq!(fixture.gateway.attempts().await.len(), 1);
+}
+
+#[tokio::test]
+async fn guard_race_and_completed_duplicate_have_one_dispatch_and_journal() {
+    let server = Gateway::start(&priced_legacy(100)).await;
+    let mut tasks = tokio::task::JoinSet::new();
+    let tag = "SENSITIVE_CLIENT_ID.abc:1";
+    for _ in 0..8 {
+        tasks.spawn(
+            server
+                .chat(chat_input(false))
+                .header("Idempotency-Key", tag)
+                .send(),
+        );
+    }
+    let (mut upstream, headers, _) = read_mock(&server.mock).await;
+    assert!(!headers.contains(tag));
+    for _ in 0..7 {
+        let response = tasks.join_next().await.unwrap().unwrap().unwrap();
+        assert_eq!(response.headers()["x-should-retry"], "false");
+        assert_error(response, StatusCode::CONFLICT, "duplicate_request").await;
+    }
+    send_open(&mut upstream).await;
+    assert_completion(
+        tasks.join_next().await.unwrap().unwrap().unwrap(),
+        "a-chat",
+        "local reply",
+    )
+    .await;
+    let mut changed = chat_input(true);
+    changed["model"] = json!("z-chat");
+    assert_error(
+        server
+            .chat(changed)
+            .header("idempotency-key", tag)
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CONFLICT,
+        "duplicate_request",
+    )
+    .await;
+    server.no_upstream_request().await;
+    let mut db = server.database().await;
+    let events: Vec<String> =
+        sqlx::query_scalar("SELECT event FROM ledger_journal ORDER BY sequence")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(events, ["reserve", "dispatch", "settle"]);
+    let digest: Vec<u8> = sqlx::query_scalar("SELECT digest FROM dispatch_guards")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(digest.len(), 32);
+    assert!(!digest.windows(tag.len()).any(|s| s == tag.as_bytes()));
+    assert_eq!(server.attempts().await.len(), 1);
+}
+
+#[tokio::test]
+async fn guard_header_is_strict_and_ignored_until_authenticated() {
+    let server = Gateway::start("").await;
+    for value in ["", "a b", "bad/format", "a,b", &"x".repeat(129)] {
+        assert_error(
+            server
+                .chat(chat_input(false))
+                .header("idempotency-key", value)
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::BAD_REQUEST,
+            "invalid_idempotency_key",
+        )
+        .await;
+    }
+    assert_error(
+        server
+            .chat(chat_input(false))
+            .header("Idempotency-Key", "one")
+            .header("idempotency-key", "two")
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::BAD_REQUEST,
+        "invalid_idempotency_key",
+    )
+    .await;
+    assert_error(
+        server
+            .client
+            .post(format!("http://{}/v1/chat/completions", server.address))
+            .header("idempotency-key", "bad/value")
+            .json(&chat_input(false))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::UNAUTHORIZED,
+        "invalid_api_key",
+    )
+    .await;
+    server.no_upstream_request().await;
+    assert!(server.attempts().await.is_empty());
 }
