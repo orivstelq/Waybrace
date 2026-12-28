@@ -7,6 +7,12 @@ use serde_json::json;
 pub(crate) enum ApiError {
     #[error("Invalid chat request.")]
     InvalidRequest,
+    #[error("Invalid Idempotency-Key header.")]
+    InvalidGuard,
+    #[error("This identifier is already in use. Responses cannot be replayed.")]
+    Duplicate,
+    #[error("Dispatch guard capacity is exhausted for this credential.")]
+    GuardCapacity,
     #[error("Gateway credential is missing or invalid.")]
     Unauthorized,
     #[error("Gateway credential cannot use this model.")]
@@ -31,6 +37,8 @@ pub(crate) enum ApiError {
     Capacity,
     #[error("Gateway credential concurrency capacity is exhausted.")]
     KeyCapacity,
+    #[error("Tenant request capacity is exhausted.")]
+    TenantCapacity,
     #[error("Gateway credential rate limit is exhausted.")]
     RateLimited(u64),
     #[error("An internal gateway error occurred.")]
@@ -45,6 +53,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use StatusCode as S;
         let (status, code) = match self {
+            Self::InvalidGuard => (S::BAD_REQUEST, "invalid_idempotency_key"),
+            Self::Duplicate => (S::CONFLICT, "duplicate_request"),
+            Self::GuardCapacity => (S::SERVICE_UNAVAILABLE, "idempotency_capacity_exhausted"),
             Self::InvalidRequest => (S::BAD_REQUEST, "invalid_request"),
             Self::Unauthorized => (S::UNAUTHORIZED, "invalid_api_key"),
             Self::Forbidden => (S::FORBIDDEN, "model_forbidden"),
@@ -57,6 +68,7 @@ impl IntoResponse for ApiError {
             Self::UpstreamUnavailable => (S::SERVICE_UNAVAILABLE, "upstream_unavailable"),
             Self::UpstreamTimeout => (S::GATEWAY_TIMEOUT, "upstream_timeout"),
             Self::Capacity => (S::SERVICE_UNAVAILABLE, "capacity_exhausted"),
+            Self::TenantCapacity => (S::TOO_MANY_REQUESTS, "tenant_capacity_exhausted"),
             Self::KeyCapacity => (S::TOO_MANY_REQUESTS, "key_capacity_exhausted"),
             Self::RateLimited(_) => (S::TOO_MANY_REQUESTS, "rate_limit_exhausted"),
             Self::Internal => (S::INTERNAL_SERVER_ERROR, "internal_error"),
@@ -77,7 +89,7 @@ impl IntoResponse for ApiError {
             .into_response();
         // A 5xx does not imply a safe replay. SDKs that honor this signal
         // should leave any retry decision to the application.
-        if status.is_server_error() || status == S::REQUEST_TIMEOUT {
+        if status.is_server_error() || matches!(status, S::REQUEST_TIMEOUT | S::CONFLICT) {
             response
                 .headers_mut()
                 .insert("x-should-retry", header::HeaderValue::from_static("false"));

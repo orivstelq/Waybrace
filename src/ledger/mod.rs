@@ -1,3 +1,4 @@
+mod guard;
 mod keys;
 mod tenants;
 #[cfg(test)]
@@ -53,6 +54,10 @@ pub(crate) enum Error {
     Timeout,
     #[error("Budget exceeded.")]
     BudgetExceeded,
+    #[error("Duplicate guarded request.")]
+    Duplicate,
+    #[error("Dispatch guard capacity exceeded.")]
+    GuardCapacity,
     #[error("The ledger identity or evidence conflicts with existing state.")]
     Conflict,
     #[error("Invalid ledger entry, adjustment, or key policy.")]
@@ -74,12 +79,14 @@ impl From<sqlx::Error> for Error {
 pub(crate) struct Ledger {
     // Drop/close the pool before releasing the advisory owner file.
     pool: SqlitePool,
+    pub(crate) write_turn: std::sync::Arc<tokio::sync::Mutex<()>>,
     _ownership: File,
     pub(crate) config: LedgerConfig,
 }
 
 pub(crate) struct Reservation<'a> {
     pub(crate) request_id: &'a str,
+    pub(crate) guard: Option<&'a [u8; 32]>,
     pub(crate) ordinal: usize,
     pub(crate) key: &'a str,
     pub(crate) target: &'a str,
@@ -221,6 +228,7 @@ impl Ledger {
         Ok(Self {
             pool,
             _ownership: ownership,
+            write_turn: Default::default(),
             config,
         })
     }
@@ -256,6 +264,22 @@ impl Ledger {
             .map_err(|_| Error::Timeout)?
     }
 
+    // SQLite admits only one writer. Wait in Tokio instead of having pool
+    // workers contend in SQLite's busy handler. Admitted requests wait
+    // within the same operation deadline. Hold for one financial operation,
+    // never across upstream I/O, retry sleeps or downstream delivery.
+    pub(crate) async fn bounded_write<T>(
+        &self,
+        deadline: Instant,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        self.bounded(deadline, async {
+            let _turn = self.write_turn.lock().await;
+            operation.await
+        })
+        .await
+    }
+
     async fn writer(&self) -> Result<Transaction<'static, Sqlite>, Error> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
@@ -277,6 +301,11 @@ impl Ledger {
         .await?;
         if !active {
             return Err(Error::Invalid);
+        }
+        if request.ordinal == 1
+            && let Some(digest) = request.guard
+        {
+            guard::claim(&mut tx, request.key, digest, request.request_id, now).await?;
         }
         let wall_day = now / DAY;
         let day=sqlx::query_scalar!("UPDATE ledger_clock SET newest_day=max(newest_day,?) WHERE singleton=1 RETURNING newest_day AS \"newest_day!: i64\"",wall_day)
@@ -793,7 +822,7 @@ impl Account {
             return Ok(());
         }
         self.ledger
-            .bounded(until, self.ledger.observe(&self.id, usage))
+            .bounded_write(until, self.ledger.observe(&self.id, usage))
             .await
             .map_err(|_| crate::failure::FailureKind::Ledger.into())
     }
@@ -806,7 +835,7 @@ impl Account {
     ) -> Result<(), crate::failure::Failure> {
         let result = self
             .ledger
-            .bounded(
+            .bounded_write(
                 until,
                 self.ledger.finalize(&self.id, usage, terminal, unix_time()),
             )

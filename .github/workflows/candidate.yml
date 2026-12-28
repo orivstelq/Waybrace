@@ -46,6 +46,35 @@ jobs:
           docker cp "$container:/usr/share/doc/waybrace/SBOM.json" "$work/SBOM.json"
           python3 scripts/package-candidate.py x86_64-unknown-linux-gnu "$work/waybrace" "$work/THIRD_PARTY_NOTICES.txt" dist
           (cd dist && sha256sum -c ./*.sha256)
+      - name: Qualify extracted archive and historical ledgers
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -r "$work"' EXIT
+          mkdir "$work/current"
+          tar -xzf dist/*.tar.gz -C "$work/current"
+          binary="$work/current/waybrace"
+          file "$binary"
+          ldd "$binary"
+          highest=$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "Highest required glibc symbol version $highest"
+          dpkg --compare-versions "${highest#GLIBC_}" le 2.36
+          for version in v0.1.0 v1.0.0; do
+            case "$version" in
+              v0.1.0) digest=31ff4dbb4493397d8a46818f6e067490dab937cb5fa3a83283306069f9224a79 ;;
+              v1.0.0) digest=14ae322ce5d9349e36bf6d7b5bb53e01f2ab8762b8bd398a3aa85cfd6171043b ;;
+            esac
+            archive="waybrace-$version-x86_64-unknown-linux-gnu.tar.gz"
+            curl -fsSL --retry 3 -o "$work/$archive" "https://github.com/orivstelq/Waybrace/releases/download/$version/$archive"
+            echo "$digest  $work/$archive" | sha256sum -c -
+            mkdir "$work/$version"
+            tar -xzf "$work/$archive" -C "$work/$version"
+            python3 scripts/verify-upgrade.py "$work/$version/waybrace" "$binary"
+          done
+          cd "$work/current"
+          python3 scripts/release_lab.py scenarios --bin ./waybrace
+          python3 scripts/release_lab.py stress --bin ./waybrace
+          python3 scripts/release_lab.py benchmark --bin ./waybrace
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: waybrace-linux-x86_64-${{ github.sha }}

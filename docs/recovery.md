@@ -47,3 +47,21 @@ material intervening accounting before serving from it. A restored copy
 can lack later revoked keys or actual provider charges. Financial history
 has no automatic retention. The operational recorder expires only its own
 rows. Monitor disk capacity and retain backups appropriate to the ledger.
+
+## Upgrade from v1.0.0
+
+Back up before the first writable open, including offline key commands.
+Migration 4 adds an initially empty guard table, indexes and triggers.
+There is no way to infer client identifiers for historical attempts.
+Use the new binary and a copy of the stopped ledger for a restore drill.
+Compare key metadata, tenant assignments, usage, unresolved totals and
+recent records within their retention period. The [upgrade check](release.md#upgrade-and-acceptance)
+also compares the journal and verifies duplicate rejection after restore.
+
+Startup releases an unmarked first reservation and its guard. A marker
+without finalization becomes uncertain and keeps its guard, even if the
+provider never received the POST. Reconcile only from reviewed evidence.
+A closed guard can expire without changing a charge. Restoring a stale
+snapshot can lose later guards or revocations. Do not roll back to an
+older executable on the live file or delete migration rows. Preserve both
+copies and account for all intervening activity before resuming service.

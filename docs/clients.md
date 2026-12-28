@@ -9,6 +9,12 @@ The example aliases use loopback fixtures. Change `demo` to
 `anthropic-demo` or `ollama-demo` to exercise those adapters. Keep the
 client pointed at Waybrace and use a gateway key authorized for the alias.
 
+For a guarded operation, send a fresh random `Idempotency-Key` header.
+Keep that value and gateway credential together for the operation.
+A 409 at reservation means a previous submission claimed the identifier.
+It does not tell you whether the provider completed. Keep automatic
+retries off. [Guard contract](reference.md#duplicate-dispatch-guard)
+
 ## Python
 
 Run with `uv run --with openai==3.76.1 client.py "$workdir/gateway.header"`.

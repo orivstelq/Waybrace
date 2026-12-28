@@ -56,6 +56,10 @@ function requestLink(id) {
 }
 
 function requests(snapshot) {
+  const duplicates = snapshot.duplicate_requests ?? '—'
+  const tenants = snapshot.tenant_capacity_denials ?? '—'
+  main.append(node('p', 'Denied since startup · Duplicate requests ' + duplicates +
+    ' · Tenant capacity ' + tenants, 'muted'))
   if (!snapshot.records_enabled) return main.append(node('p','Request recording is disabled.'))
   if (!snapshot.recent) return main.append(node('p', 'Request history unavailable. Refresh to retry.'))
   const input = node('input')

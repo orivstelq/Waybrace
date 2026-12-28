@@ -1,7 +1,11 @@
 # Install Waybrace
 
 Download the archive for your host and its matching `.sha256` sidecar
-from the [Waybrace releases](https://github.com/orivstelq/Waybrace/releases).
+from [Waybrace v1.1.0](https://github.com/orivstelq/Waybrace/releases/tag/v1.1.0).
+Before opening a v1.0.0 ledger, stop the gateway and
+[back up the database](recovery.md#upgrade-from-v100). Migration 4 adds
+duplicate-dispatch guards on the first writable open. Keep the original
+backup for recovery. Never run an older binary against the upgraded file.
 Use an empty directory. Verify the checksum before extracting. A checksum
 detects damage but cannot authenticate an untrusted download.
 
@@ -41,6 +45,8 @@ python3 scripts/release_lab.py demo --bin ./waybrace
 The demo starts loopback fixtures on temporary ports, provisions a test
 key and sends buffered and streaming chat requests. It checks authenticated
 model discovery, fallback, inspection, replay and repeated reconciliation.
+A guarded repeat returns 409. A separate workload holds one tenant slot
+while another pool completes a request.
 The final three reports deliberately exercise a broken stream, a 403 budget
 denial and recovery after a 503. A successful run exits zero. The test
 ledger and credentials exist only for the run. Add `--top` in an interactive

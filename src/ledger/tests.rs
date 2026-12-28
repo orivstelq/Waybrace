@@ -115,6 +115,7 @@ async fn reserve_key(
         .reserve(
             Reservation {
                 request_id: REQUEST,
+                guard: None,
                 ordinal,
                 key,
                 target: "legacy",
@@ -192,7 +193,7 @@ async fn migrations_and_effective_pragmas_on_independent_connections() {
             .fetch_all(&ledger.pool)
             .await
             .unwrap();
-    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(versions, [1, 2, 3, 4]);
     ledger.close().await;
 }
 
@@ -210,6 +211,7 @@ async fn secondary(ledger: &Ledger) -> Ledger {
         .unwrap();
     Ledger {
         pool,
+        write_turn: Default::default(),
         _ownership: ledger._ownership.try_clone().unwrap(),
         config: ledger.config.clone(),
     }
@@ -582,7 +584,7 @@ async fn gateway_process_crashes_between_reservation_marker_and_network_send() {
         ready(&mut stdout, "Listening on ").await;
         let request=tokio::spawn(reqwest::Client::builder().no_proxy().build().unwrap()
             .post(format!("http://{address}/v1/chat/completions")).bearer_auth(GATEWAY_TOKEN)
-            .header("content-type","application/json")
+            .header("content-type","application/json").header("idempotency-key","crash")
             .body(r#"{"model":"demo","messages":[{"role":"user","content":"CRASH_PROMPT_SENTINEL"}]}"#).send());
         ready(&mut stdout, &format!("ledger barrier {stage}")).await;
         assert!(matches!(
@@ -610,6 +612,12 @@ async fn gateway_process_crashes_between_reservation_marker_and_network_send() {
             .await
             .unwrap();
         assert_eq!(persisted, expected);
+        let guards: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM dispatch_guards WHERE closed_at IS NULL")
+                .fetch_one(&ledger.pool)
+                .await
+                .unwrap();
+        assert_eq!(guards, i64::from(stage == "marked"));
         assert_eq!(rows.len(), usize::from(stage == "marked"));
         assert!(
             timeout(Duration::from_millis(25), mock.accept())
@@ -652,6 +660,7 @@ async fn m4_migration_preserves_a_live_m3_database() {
             .await
             .unwrap(),
         config: settings.clone(),
+        write_turn: Default::default(),
         _ownership: ownership,
     };
     ledger.import_keys(&gateway).await.unwrap();
@@ -669,7 +678,7 @@ async fn m4_migration_preserves_a_live_m3_database() {
             .fetch_all(&upgraded.pool)
             .await
             .unwrap();
-    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(versions, [1, 2, 3, 4]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ledger_journal")
             .fetch_one(&upgraded.pool)
@@ -706,6 +715,8 @@ fn settings_with(directory: &TempDir, pools: &str) -> Result<LedgerConfig, confi
 fn tenant_policies_reject_ambiguous_invalid_and_negative_bindings() {
     let directory = private_directory();
     for bad in [
+        POOLS.replace("limit_micro=6", "limit_micro=6\nconcurrency=0"),
+        POOLS.replace("limit_micro=6", "limit_micro=6\nconcurrency=17"),
         POOLS.replace("backup", "local"),
         POOLS.replace("other", "local"),
         POOLS.replace("other", "other key"),
@@ -982,4 +993,190 @@ async fn drained_ledger_releases_ownership_even_with_an_inherited_descriptor() {
         Err(Error::Owned)
     ));
     next.close().await;
+}
+
+async fn guarded(
+    ledger: &Ledger,
+    request_id: &str,
+    ordinal: usize,
+    now: i64,
+) -> Result<String, Error> {
+    let card = ledger.config.card("legacy", "demo").unwrap();
+    ledger
+        .reserve(
+            Reservation {
+                request_id,
+                ordinal,
+                guard: Some(&[7; 32]),
+                key: "local",
+                target: "legacy",
+                provider: "openai",
+                model: "demo",
+                rates: &card,
+                input_estimate: 1,
+                output_allowance: 1,
+                exposure: 10,
+            },
+            now,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn guard_expiry_requires_every_attempt_to_close() {
+    let (_dir, _, ledger) = fixture(100, 100).await;
+    let first = guarded(&ledger, "original", 1, DAY).await.unwrap();
+    ledger.dispatch(&first, DAY).await.unwrap();
+    ledger
+        .finalize(&first, UsageEvidence::Unknown, false, DAY)
+        .await
+        .unwrap();
+    let next = guarded(&ledger, "original", 2, DAY).await.unwrap();
+    ledger.dispatch(&next, DAY).await.unwrap();
+    ledger
+        .finalize(&next, reported(1, 2), true, DAY)
+        .await
+        .unwrap();
+    assert!(matches!(
+        guarded(&ledger, "again", 1, DAY * 10).await,
+        Err(Error::Duplicate)
+    ));
+    assert_eq!(
+        ledger
+            .summary(None, DAY * 10)
+            .await
+            .unwrap()
+            .exposure
+            .unresolved_micro,
+        10
+    );
+    ledger
+        .reconcile(&first, 3, "invoice-reviewed", DAY * 10)
+        .await
+        .unwrap();
+    for now in [0, DAY * 11 - 1] {
+        assert!(matches!(
+            guarded(&ledger, "again", 1, now).await,
+            Err(Error::Duplicate)
+        ));
+    }
+    let second = guarded(&ledger, "again", 1, DAY * 11).await.unwrap();
+    ledger.release_unused(&second, DAY * 11).await.unwrap();
+    let third = guarded(&ledger, "new", 1, DAY * 11).await.unwrap();
+    ledger.dispatch(&third, DAY * 11).await.unwrap();
+    ledger
+        .finalize(&third, reported(1, 1), true, DAY * 11 + 5)
+        .await
+        .unwrap();
+    assert!(matches!(
+        guarded(&ledger, "reuse", 1, DAY * 12).await,
+        Err(Error::Duplicate)
+    ));
+    guarded(&ledger, "reuse", 1, DAY * 12 + 5).await.unwrap();
+    assert_eq!(
+        state(&ledger, &first).await,
+        ("reconciled".to_owned(), Some(3))
+    );
+    assert_eq!(count(&ledger).await, 5);
+}
+
+#[tokio::test]
+async fn guard_quota_never_evicts_open_work_and_revocation_retains_liability() {
+    let (_dir, _, ledger) = fixture(100, 100).await;
+    sqlx::query(
+        "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?)
+        INSERT INTO dispatch_guards(key_id,digest,request_id)
+        SELECT 'local',cast(printf('%032d',n) AS BLOB),printf('row-%d',n) FROM ids",
+    )
+    .bind(guard::CAPACITY)
+    .execute(&ledger.pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        guarded(&ledger, "full", 1, DAY * 100).await,
+        Err(Error::GuardCapacity)
+    ));
+    assert_eq!(count(&ledger).await, 0);
+    sqlx::query("UPDATE dispatch_guards SET closed_at=0 WHERE request_id='row-1'")
+        .execute(&ledger.pool)
+        .await
+        .unwrap();
+    let id = guarded(&ledger, "now-fits", 1, DAY * 100).await.unwrap();
+    ledger.dispatch(&id, DAY * 100).await.unwrap();
+    assert!(matches!(
+        guarded(&ledger, "duplicate", 1, DAY * 101).await,
+        Err(Error::Duplicate)
+    ));
+    ledger.revoke("local").await.unwrap();
+    assert!(matches!(
+        guarded(&ledger, "revoked", 1, DAY * 101).await,
+        Err(Error::Invalid)
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dispatch_guards")
+            .fetch_one(&ledger.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        ledger
+            .summary(None, DAY * 101)
+            .await
+            .unwrap()
+            .exposure
+            .unresolved_micro,
+        10
+    );
+}
+
+#[tokio::test]
+async fn guard_claim_rolls_back_with_denied_or_failed_reservation() {
+    let (_dir, _, ledger) = fixture(10, 10).await;
+    let pending = reserve(&ledger, 1, 10, DAY).await.unwrap();
+    assert!(matches!(
+        guarded(&ledger, "test", 1, DAY).await,
+        Err(Error::BudgetExceeded)
+    ));
+    ledger.release_unused(&pending, DAY).await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_journal BEFORE INSERT ON ledger_journal
+        BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    )
+    .execute(&ledger.pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        guarded(&ledger, "test", 1, DAY).await,
+        Err(Error::Database)
+    ));
+    assert_eq!(count(&ledger).await, 1);
+    sqlx::query("DROP TRIGGER fail_journal")
+        .execute(&ledger.pool)
+        .await
+        .unwrap();
+    guarded(&ledger, "test", 1, DAY).await.unwrap();
+}
+
+#[tokio::test]
+async fn writer_wait_counts_toward_deadline_and_cannot_dispatch_later() {
+    let (_dir, _, ledger) = fixture(50, 50).await;
+    let turn = ledger.write_turn.lock().await;
+    let result = ledger
+        .bounded_write(
+            Instant::now() + Duration::from_millis(15),
+            guarded(&ledger, "expired", 1, DAY),
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Timeout)));
+    drop(turn);
+    let id = ledger
+        .bounded_write(
+            Instant::now() + Duration::from_secs(2),
+            guarded(&ledger, "live", 1, DAY),
+        )
+        .await
+        .unwrap();
+    assert_eq!(count(&ledger).await, 1);
+    assert_eq!(state(&ledger, &id).await.0, "reserved");
 }

@@ -99,8 +99,24 @@ impl Gateway {
                 ledger.active_keys(&config),
             )
             .await?;
-        let routing = Routing::new(&config, ledger)?;
+        // Startup verified these assignments against immutable ledger
+        // bindings. Limiters live outside the reloadable routing snapshot.
+        let mut limits = BTreeMap::new();
+        for (members, capacity) in ledger.config.tenant_capacities() {
+            let pool = Arc::new(Semaphore::new(capacity));
+            for id in members {
+                limits.insert(id.as_str(), pool.clone());
+            }
+        }
         let now = Instant::now();
+        let keys = keys
+            .into_iter()
+            .map(|(id, key)| {
+                let tenant = limits.get(id.as_str()).cloned();
+                (id, Key::new(key, tenant, now))
+            })
+            .collect();
+        let routing = Routing::new(&config, ledger)?;
         let mut id_seed = [0; 16];
         getrandom::fill(&mut id_seed).map_err(|_| ServeError::Random)?;
         Ok(Self {
@@ -111,10 +127,7 @@ impl Gateway {
                 revision,
             }))
             .0,
-            keys: keys
-                .into_iter()
-                .map(|(id, key)| (id, Key::new(key, now)))
-                .collect(),
+            keys,
             capacity: Arc::new(Semaphore::new(config.limits.requests)),
             id_prefix: u128::from_ne_bytes(id_seed),
             request_count: AtomicU64::new(0),
@@ -136,7 +149,15 @@ impl Gateway {
     }
 
     fn admit(&self, key: &Key, scope: &RequestScope) -> Result<(), ApiError> {
-        let permits = key.admit(&self.capacity, Instant::now())?;
+        let permits = key
+            .admit(&self.capacity, Instant::now())
+            .inspect_err(|error| {
+                if matches!(error, ApiError::TenantCapacity)
+                    && let Some(observation) = &scope.context.observation
+                {
+                    observation.tenant_denied();
+                }
+            })?;
         scope.permit.set(permits).map_err(|_| ApiError::Internal)?;
         if let Some(observation) = &scope.context.observation {
             observation.admitted();
@@ -157,6 +178,7 @@ impl Gateway {
         });
         RequestContext {
             request_id,
+            guard: None,
             started,
             observation,
             deadline: started + self.routing.timeouts.request,
@@ -184,6 +206,32 @@ async fn models(
     Ok(Json(json!({"object": "list", "data": models})))
 }
 
+fn dispatch_guard(
+    headers: &axum::http::HeaderMap,
+    key_id: &str,
+) -> Result<Option<[u8; 32]>, ApiError> {
+    use sha2::{Digest, Sha256};
+
+    let mut values = headers.get_all("idempotency-key").iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    let value = value.to_str().map_err(|_| ApiError::InvalidGuard)?;
+    if values.next().is_some() || !crate::config::identifier(value, 128) {
+        return Err(ApiError::InvalidGuard);
+    }
+    // Domain separation also prevents correlation of identifiers across keys.
+    Ok(Some(
+        Sha256::new()
+            .chain_update(b"waybrace/guard/1\0")
+            .chain_update(key_id)
+            .chain_update(b"\0")
+            .chain_update(value)
+            .finalize()
+            .into(),
+    ))
+}
+
 async fn chat(
     State(gateway): State<Arc<Gateway>>,
     Extension(scope): Extension<RequestScope>,
@@ -193,6 +241,7 @@ async fn chat(
     if !has_media_type(request.headers(), "application/json") {
         return Err(ApiError::InvalidRequest);
     }
+    let guard = dispatch_guard(request.headers(), key_id)?;
     let limits = gateway.routing.limits;
     let body = timeout_at(
         scope.context.deadline,
@@ -224,6 +273,7 @@ async fn chat(
         return Err(ApiError::InvalidRequest);
     }
     let mut context = scope.context.clone();
+    context.guard = guard;
     context.deadline = context.started + alias.deadline;
     if Instant::now() >= context.deadline {
         return Err(ApiError::RequestTimeout);

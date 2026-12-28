@@ -16,6 +16,7 @@ use tokio::time::Instant;
 #[derive(Clone)]
 pub(crate) struct RequestContext {
     pub(crate) request_id: String,
+    pub(crate) guard: Option<[u8; 32]>,
     pub(crate) deadline: Instant,
     pub(crate) started: Instant,
     pub(crate) observation: Option<std::sync::Arc<crate::operations::RequestObservation>>,

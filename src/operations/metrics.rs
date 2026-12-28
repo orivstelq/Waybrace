@@ -27,6 +27,9 @@ pub(crate) struct Metrics {
     pub(crate) fallbacks: IntCounter,
     pub(crate) transitions: IntCounterVec,
     pub(crate) budget_denials: IntCounter,
+    pub(crate) duplicates: IntCounter,
+    pub(crate) guard_full: IntCounter,
+    pub(crate) tenant_denials: IntCounter,
     pub(crate) usage: IntCounterVec,
     pub(crate) settlement_failures: IntCounter,
     pub(crate) cancellations: IntCounter,
@@ -104,6 +107,21 @@ impl Metrics {
                 "breaker_transitions_total",
                 "Actual circuit breaker phase transitions",
                 "to"
+            ),
+            duplicates: make!(
+                IntCounter,
+                "duplicate_requests_total",
+                "Duplicate reservations refused"
+            ),
+            guard_full: make!(
+                IntCounter,
+                "guard_capacity_denials_total",
+                "Full per-key dispatch guard stores"
+            ),
+            tenant_denials: make!(
+                IntCounter,
+                "tenant_capacity_denials_total",
+                "Requests refused at a tenant concurrency limit"
             ),
             budget_denials: make!(
                 IntCounter,

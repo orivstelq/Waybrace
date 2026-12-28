@@ -4,9 +4,9 @@
     "trace": {
       "schema": 1,
       "algorithm": 2,
-      "request_id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000",
+      "request_id": "wb-e893fb3f70964c64c393a46efd0422b6-0000000000000000",
       "alias": "demo",
-      "captured_at": 1798321968,
+      "captured_at": 1798420962,
       "candidates": [
         {
           "mock": true,
@@ -33,7 +33,7 @@
       "events": [
         {
           "event": "decision",
-          "at_ns": 29333,
+          "at_ns": 35292,
           "target": "openai",
           "available": "ready",
           "breaker": {
@@ -78,7 +78,7 @@
         },
         {
           "event": "attempt_end",
-          "at_ns": 2812625,
+          "at_ns": 2545625,
           "ordinal": 1,
           "outcome": {
             "kind": "failed",
@@ -90,7 +90,7 @@
         },
         {
           "event": "decision",
-          "at_ns": 2816708,
+          "at_ns": 2550167,
           "target": "openai",
           "available": "ready",
           "breaker": {
@@ -99,12 +99,12 @@
           },
           "result": {
             "kind": "wait_until",
-            "value": 65067526
+            "value": 62202487
           }
         },
         {
           "event": "decision",
-          "at_ns": 66233333,
+          "at_ns": 62615625,
           "target": "openai",
           "available": "ready",
           "breaker": {
@@ -149,7 +149,7 @@
         },
         {
           "event": "attempt_end",
-          "at_ns": 68496666,
+          "at_ns": 64717292,
           "ordinal": 2,
           "outcome": {
             "kind": "failed",
@@ -161,7 +161,7 @@
         },
         {
           "event": "decision",
-          "at_ns": 68506583,
+          "at_ns": 64723333,
           "target": "openai",
           "available": "ready",
           "breaker": {
@@ -174,7 +174,7 @@
         },
         {
           "event": "decision",
-          "at_ns": 68507083,
+          "at_ns": 64724000,
           "target": "anthropic",
           "available": "ready",
           "breaker": {
@@ -223,7 +223,7 @@
         },
         {
           "event": "attempt_end",
-          "at_ns": 70024041,
+          "at_ns": 66189917,
           "ordinal": 3,
           "outcome": {
             "kind": "succeeded"
@@ -231,7 +231,7 @@
         }
       ],
       "committed_after": 27,
-      "duration_ns": 70062375,
+      "duration_ns": 66221667,
       "committed": true,
       "http_status": 200,
       "delivery": "finished",
@@ -239,7 +239,7 @@
     },
     "accounting": [
       {
-        "id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000-01",
+        "id": "wb-e893fb3f70964c64c393a46efd0422b6-0000000000000000-01",
         "ordinal": 1,
         "target": "openai",
         "provider": "openai",
@@ -248,10 +248,10 @@
         "evidence_kind": "unknown",
         "reserved_micro": 208,
         "charge_micro": null,
-        "dispatched_at": 1798321968
+        "dispatched_at": 1798420962
       },
       {
-        "id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000-02",
+        "id": "wb-e893fb3f70964c64c393a46efd0422b6-0000000000000000-02",
         "ordinal": 2,
         "target": "openai",
         "provider": "openai",
@@ -260,10 +260,10 @@
         "evidence_kind": "unknown",
         "reserved_micro": 208,
         "charge_micro": null,
-        "dispatched_at": 1798321968
+        "dispatched_at": 1798420963
       },
       {
-        "id": "wb-82bfb4964b9e4b59687a3ae042736423-0000000000000000-03",
+        "id": "wb-e893fb3f70964c64c393a46efd0422b6-0000000000000000-03",
         "ordinal": 3,
         "target": "anthropic",
         "provider": "anthropic",
@@ -272,12 +272,12 @@
         "evidence_kind": "reported",
         "reserved_micro": 291,
         "charge_micro": 18,
-        "dispatched_at": 1798321968
+        "dispatched_at": 1798420963
       }
     ]
   },
   "budget": {
-    "day_utc": 20813,
+    "day_utc": 20815,
     "scope": "instance",
     "limit_micro": 100000,
     "settled_micro": 18,

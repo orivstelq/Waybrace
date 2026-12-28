@@ -18,6 +18,7 @@ const UNIT: i128 = 1_000_000;
 #[serde(deny_unknown_fields)]
 struct Tenant {
     keys: Vec<String>,
+    concurrency: Option<usize>,
     limit_micro: i64,
 }
 
@@ -93,6 +94,9 @@ impl LedgerConfig {
             || self.tenants.iter().any(|(id, tenant)| {
                 !identifier(id, 64)
                     || tenant.limit_micro < 0
+                    || tenant
+                        .concurrency
+                        .is_some_and(|n| !(1..=gateway.limits.requests).contains(&n))
                     || tenant.keys.is_empty()
                     || tenant
                         .keys
@@ -145,6 +149,12 @@ impl LedgerConfig {
         } else {
             self.pricing.get(target)?.get(model).cloned()
         }
+    }
+
+    pub(crate) fn tenant_capacities(&self) -> impl Iterator<Item = (&[String], usize)> {
+        self.tenants
+            .values()
+            .filter_map(|pool| pool.concurrency.map(|limit| (pool.keys.as_slice(), limit)))
     }
 
     pub(crate) fn tenant_limit(&self, tenant: &str) -> Option<i64> {

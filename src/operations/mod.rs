@@ -382,9 +382,18 @@ impl RequestObservation {
     }
 
     pub(crate) fn denial(&self, failure: FailureKind) {
-        if failure == FailureKind::Budget {
-            self.telemetry.metrics.budget_denials.inc();
+        let metrics = &self.telemetry.metrics;
+        match failure {
+            FailureKind::Budget => metrics.budget_denials.inc(),
+            FailureKind::Duplicate => metrics.duplicates.inc(),
+            FailureKind::GuardCapacity => metrics.guard_full.inc(),
+            _ => {}
         }
+    }
+
+    pub(crate) fn tenant_denied(&self) {
+        self.telemetry.metrics.tenant_denials.inc();
+        tracing::info!(target: TARGET, event = "tenant_capacity_exhausted", request_id = %self.request_id);
     }
 }
 

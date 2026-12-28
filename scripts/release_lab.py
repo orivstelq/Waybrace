@@ -79,7 +79,7 @@ class Reply(NamedTuple):
     aborted: bool
 
 
-def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=False):
+def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=False, guard=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=WAIT)
     start = time.monotonic()
     first = None
@@ -87,6 +87,8 @@ def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=F
     body = bytearray()
     try:
         headers = {"Authorization": "Bearer " + key} if key else {}
+        if guard is not None:
+            headers["Idempotency-Key"] = guard
         if data is not None:
             headers["Content-Type"] = "application/json"
         connection.request("GET" if data is None else "POST", path, data, headers)
@@ -117,7 +119,7 @@ def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=F
 
 class Lab:
     def __init__(self, executable, directory, *, scenario=None, paced=False, constrained=False,
-                 observe=True, records=True, delay=1050, seed=42):
+                 observe=True, records=True, delay=1050, seed=42, pooled=False, tenant_cap=None):
         self.bin = executable
         self.directory = directory
         self.gateway = self.mock = None
@@ -169,6 +171,14 @@ rate_per_second=1
 burst=3
 concurrency=1
 '''
+        self.pooled = pooled
+        if tenant_cap is not None:
+            assert pooled and 1 <= tenant_cap <= 16
+        if pooled:
+            for tenant, keys in (("alpha", ["synthetic","sibling"]), ("beta", ["peer"])):
+                config += f"\n[ledger.tenants.{tenant}]\nkeys={json.dumps(keys)}\nlimit_micro=50000\n"
+                if tenant_cap is not None:
+                    config += f"concurrency={tenant_cap}\n"
         if paced:
             config = config.replace("attempts = 2", "attempts = 2\nconcurrency = 1")
         if scenario == "recovery":
@@ -204,8 +214,16 @@ concurrency=1
         ready(self.mock, "Mock listening on ")
         self.key = self.command("keys", "create", "--id", "synthetic",
             *(p for alias in ALIASES for p in ("--alias", alias))).decode().strip()
+        if self.pooled:
+            self.sibling, self.peer = [
+                self.command("keys", "create", "--id", name, "--alias", "demo").decode().strip()
+                for name in ("sibling", "peer")
+            ]
         self.command("keys", "import")
-        with self.log_path.open("wb") as diagnostics:
+        self.serve()
+
+    def serve(self):
+        with self.log_path.open("ab") as diagnostics:
             self.gateway = subprocess.Popen([self.bin,"serve","--config",self.config],
                 env=self.env, stdout=subprocess.PIPE, stderr=diagnostics)
         ready(self.gateway, "Listening on ")
@@ -311,6 +329,86 @@ CASES = (
 )
 
 
+def tenant_scenario(executable):
+    with lab(executable, scenario="saturation", pooled=True, tenant_cap=1, delay=1500) as f:
+        return tenant_workload(f)[0]
+
+
+def tenant_workload(f):
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        first = pool.submit(f.chat, "demo", True)
+        deadline = time.monotonic() + WAIT
+        while f.snapshot()["active_streams"] != 1:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        denials = [pool.submit(f.chat, key=f.sibling, guard="after") for _ in range(6)]
+        peer = pool.submit(f.chat, key=f.peer, guard="after")
+        for call in denials:
+            reply = call.result(timeout=WAIT)
+            assert reply.status == 429 and json.loads(reply.data)["error"]["code"] == "tenant_capacity_exhausted"
+        assert peer.result(timeout=WAIT).status == 200
+        assert first.result(timeout=WAIT).aborted
+    recovered = f.chat(key=f.sibling, guard="after")
+    assert recovered.status == 200
+    while True:
+        snap = f.snapshot()
+        if all(snap[k] == 0 for k in ("active_requests","active_streams","active_attempts")) and all(
+                t["acquired"] == 0 for t in snap["targets"]):
+            break
+        assert time.monotonic() < deadline
+        time.sleep(.005)
+    rows, actual, marked = f.attributable()
+    assert actual == marked == len(rows) == 3
+    assert [r["state"] for r in rows] == ["uncertain","settled","settled"]
+    assert f.metric("tenant_capacity_denials_total") == snap["tenant_capacity_denials"] == len(denials)
+    report = {"scenario":"tenant-overload", "tenant_rejections":len(denials),
+              "peer_status":peer.result().status, "recovered_status":recovered.status, "markers":marked,"dispatches":actual}
+    return report, peer.result()
+
+
+def guarded_scenarios(executable):
+    results = []
+    with lab(executable, pooled=True) as f:
+        tag = "synthetic.guard:1"
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            replies = list(pool.map(lambda _: f.chat(guard=tag), range(8)))
+        assert Counter(r.status for r in replies) == {200:1, 409:7}
+        assert f.mock_count() == 1
+        assert f.metric("duplicate_requests_total") == f.snapshot()["duplicate_requests"] == 7
+        assert f.chat(key=f.sibling, guard=tag).status == 200
+        assert f.chat(key=f.peer, guard=tag).status == 200
+        assert tag.encode() not in request(f.ops_port, "/metrics", f.ops_key).data
+        assert tag not in json.dumps(f.snapshot())
+        f.stop_gateway()
+        f.command("keys","revoke","--id","sibling")
+        f.serve()
+        assert f.chat(key=f.sibling, guard=tag).status == 401
+        for key in (f.key, f.peer):
+            assert f.chat(key=key, guard=tag).status == 409
+        f.stop_gateway()
+        rows, actual, marked = f.attributable()
+        assert actual == marked == len(rows) == 3 and all(r["state"] == "settled" for r in rows)
+        assert tag.encode() not in f.log_path.read_bytes()
+        assert tag.encode() not in (f.directory/"waybrace.sqlite3").read_bytes()
+        results.append({"scenario":"guard-race", "duplicates":7, "keys":3,
+                        "dispatches":actual, "markers":marked, "blocked_after_restart":2})
+    for fault, expected in [("postcommit",1), ("unknown-usage",1), ("cancellation",1), ("retry",2)]:
+        with lab(executable, scenario=fault, delay=120 if fault=="postcommit" else 1050) as f:
+            reply = f.chat(stream=fault in ("postcommit","cancellation"), first_only=fault=="cancellation",
+                           guard="same")
+            assert reply.status == 200 and reply.aborted == (fault=="postcommit")
+            f.stop_gateway()
+            f.serve()
+            assert f.chat(guard="same").status == 409
+            rows, actual, marked = f.attributable()
+            assert actual == marked == len(rows) == expected
+            assert rows[0]["state"] == "uncertain"
+            assert f.snapshot()["budget"]["unresolved_micro"] == rows[0]["reserved_micro"]
+            results.append({"scenario":"guard-"+fault, "dispatches":actual, "markers":marked,
+                            "ledger":[r["state"] for r in rows], "restart_status":409})
+    return results
+
+
 def scenarios(executable, *, only=None):
     results = []
     for scenario, alias, streaming, status, dispatches, aborted in CASES:
@@ -350,6 +448,9 @@ def scenarios(executable, *, only=None):
                 assert rows[0]["state"] in {"dispatched","uncertain"}
             results.append({"scenario":scenario,"status":status,"dispatches":actual,
                             "ledger":[row["state"] for row in rows]})
+    if only is None:
+        results.extend(guarded_scenarios(executable))
+        results.append(tenant_scenario(executable))
     return results
 
 
@@ -441,23 +542,30 @@ def percentile(samples, percentile):
     return round(1000*ordered[max(0, (len(ordered)*percentile+99)//100-1)],3)
 
 
-def measurements(executable, samples, repetitions, workers):
-    def timed(f, mode):
+def measurements(executable, samples, repetitions, workers, admission=False):
+    def timed(f, mode, index):
         if mode == "direct":
             data = payload("mock-text", False)
             return request(f.mock_port, "/v1/chat/completions", f.env["WAYBRACE_MOCK_TOKEN"], data=data)
-        return f.chat(stream=mode=="stream")
+        guard = f"sample-{index}" if mode in {"guarded","combined"} else None
+        return f.chat(stream=mode=="stream", guard=guard)
 
     runs=[]
-    for mode, parallel, recording in (
+    modes = (
         ("direct",1,False),("nonstream",1,False),("stream",1,False),
         ("concurrent",workers,False),("ledger_contention",16,False),("recording",workers,True),
-    ):
+    )
+    if admission:
+        modes = [(name, workers, False) for name in
+                 ("concurrent","guarded","pooled","tenant_cap","combined")]
+    for mode, parallel, recording in modes:
         for run in range(repetitions):
-            with lab(executable, observe=recording, records=recording) as f:
-                work = lambda _: timed(f, mode)
+            with lab(executable, observe=recording, records=recording,
+                     pooled=mode in {"pooled","tenant_cap","combined"},
+                     tenant_cap=16 if mode in {"tenant_cap","combined"} else None) as f:
+                work = lambda i: timed(f, mode, i)
                 warm = time.monotonic()
-                for index in range(12):
+                for index in range(-12, 0):
                     assert work(index).status == 200
                 warm = time.monotonic()-warm
                 before = f.mock_count()
@@ -482,6 +590,11 @@ def measurements(executable, samples, repetitions, workers):
                 peak = f.stop_and_measure_peak()
                 rows, actual, marked = f.attributable() if mode!="direct" else ([],f.mock_count(),0)
                 assert actual-before == len(completed) or mode!="direct"
+                stored = None
+                if recording:
+                    with sqlite3.connect(f"file:{f.directory/'waybrace.sqlite3'}?mode=ro",uri=True) as db:
+                        stored = db.execute("SELECT count(*) FROM operational_records").fetchone()[0]
+                assert mode == "direct" or len({r["request_id"] for r in rows}) == len(rows)
                 size = sum(p.stat().st_size for p in f.directory.glob("waybrace.sqlite3*") if p.is_file())
                 runs.append({"scenario":mode,"repetition":run+1,"workers":parallel,"samples":samples,
                              "seconds":round(elapsed,3),"warmup_seconds":round(warm,3),
@@ -490,7 +603,7 @@ def measurements(executable, samples, repetitions, workers):
                              "first_event_ms":{f"p{n}":percentile(first,n) for n in (50,95,99)} if first else None,
                              "peak_gateway_rss_kib":peak,
                              "post_workload_gateway_rss_kib":int(rss),"measured_gateway_cpu_seconds":round(cpu_used,3),"db_bytes":size,"upstream_received":actual-before,
-                             "total_run_markers_including_warmup":marked})
+                             "records_including_warmup":stored,"total_run_markers_including_warmup":marked})
     processor = platform.processor()
     if platform.system() == "Darwin":
         processor = subprocess.check_output(["sysctl","-n","machdep.cpu.brand_string"],text=True).strip()
@@ -527,6 +640,12 @@ def demo(executable, top):
         replay=f.command("replay",trace,"--output","json",configured=False)
         assert json.loads(replay)["status"]=="ok"
         print("Inspection",inspected["trace_status"],"and replay",replay.decode().strip())
+        tag = "demo-guard"
+        before = f.mock_count()
+        assert f.chat(guard=tag).status == 200
+        duplicate = f.chat(guard=tag)
+        assert duplicate.status == 409 and f.mock_count() == before + 1
+        print("Repeated submission", duplicate.status, "with one mock dispatch")
         if top:
             terminal = {key: os.environ[key] for key in ("TERM", "NO_COLOR") if key in os.environ}
             subprocess.run([executable,"top","--config",f.config],env=f.env | terminal,check=True)
@@ -536,6 +655,7 @@ def demo(executable, top):
         rows, actual, marked=f.attributable()
         assert actual==marked and any(row["state"]=="reconciled" for row in rows)
         print(actual,"mock dispatches with durable attribution; repeated reconciliation was idempotent")
+    print(json.dumps(tenant_scenario(executable),sort_keys=True))
     for result in scenarios(executable,only={"budget","postcommit","recovery"}):
         print(json.dumps(result,sort_keys=True))
 
@@ -550,6 +670,7 @@ def main():
     parser.add_argument("--samples",type=int,default=None)
     parser.add_argument("--workers",type=int,default=None)
     parser.add_argument("--repetitions",type=int,default=3)
+    parser.add_argument("--admission",action="store_true",help="Benchmark guards and tenant limits on v1.1")
     parser.add_argument("--top",action="store_true",help="Attach the monitor during the demo")
     args=parser.parse_args()
     executable=args.bin.resolve(strict=True)
@@ -559,12 +680,14 @@ def main():
     workers = args.workers or (24 if args.mode=="stress" else 8)
     if not 100<=n<=2000 or not 1<=workers<=32 or not 1<=args.repetitions<=5:
         parser.error("use 100–2,000 samples, 1–32 workers, and 1–5 repetitions")
+    if args.admission and args.mode != "benchmark":
+        parser.error("--admission requires benchmark")
     if args.mode=="demo":
         demo(executable,args.top)
     else:
         result = {"scenarios": lambda:scenarios(executable),
                   "stress": lambda:stress(executable,n,workers),
-                  "benchmark":lambda:measurements(executable,n,args.repetitions,workers)}[args.mode]()
+                  "benchmark":lambda:measurements(executable,n,args.repetitions,workers,args.admission)}[args.mode]()
         print(json.dumps(result,indent=2,sort_keys=True))
 
 

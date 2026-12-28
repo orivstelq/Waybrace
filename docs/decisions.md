@@ -281,3 +281,52 @@ Tenant limits share the existing SQLite reservation transaction. Permanent
 key bindings make revocation and replacement auditable. A separate mutable
 balance cache would need independent crash recovery. Querying financial
 history at admission instead can become expensive as the ledger grows.
+
+## V1.1 duplicate dispatch
+
+A gateway request ID identifies one admission. It cannot associate a
+client's next POST with an interrupted call. Hash a validated client
+identifier with domain separation and the authenticated key ID. Claim
+that digest in the first reservation's immediate transaction. A unique
+constraint serializes competing claims. Keeping the second marker commit
+preserves proof of non-dispatch on recovery. Later attempts belong to the
+same schedule and keep their own reservations.
+
+Migration 4 uses state-transition triggers so normal release, recovery and
+offline reconciliation share one retention rule. A later successful fallback
+cannot expire an earlier uncertain liability. The reverse dependency is
+absent. Deleting a guard never mutates an attempt. The count bound is per
+active identity so one client cannot evict another's records. No prompts,
+responses or plaintext identifiers are needed. A conflict conveys no result
+from the first POST. [API contract](reference.md#duplicate-dispatch-guard)
+
+## V1.1 tenant admission
+
+Several keys in one pool could consume every global slot despite a low
+daily budget. Share one semaphore per configured cap using the existing
+verified registry. Check it before global admission and move all permits
+into the connection's existing owner. Each request holds at most one
+target permit at a time. A tenant request cap therefore also bounds its
+concurrent local provider attempts. It cannot partition the listener,
+control work continuing remotely or guarantee service to another pool.
+
+## V1.1 SQLite writer scheduling
+
+A single-connection trial lowered concurrent tail latency but lost recording
+throughput. Independent SQLite workers were competing for the same writer.
+Let admitted requests and the one recorder wait on a shared Tokio mutex
+before acquiring a connection for one write. Include wait time in the
+operation deadline. Keep trace encoding outside the lock. Observational
+reads stay independent. The recorder keeps its own 100 ms deadline, zero
+SQLite busy wait and bounded queue. It can delay accounting briefly and
+still drop records.
+
+Serializing one trace per turn could fill the queue under sustained
+load. Drain up to four already available records, verify and encode before
+locking, then insert in order within one shared deadline. Admission never
+waits for the queue to drain. A timed-out batch can be partially recorded.
+
+The mutex controls scheduling only. SQLite transactions and the unique
+constraints still arbitrate correctness, including when a cancelled SQLx
+worker finishes late. Reservation and dispatch remain separate FULL commits.
+The [paired tests](benchmarks.md) include median latency costs.

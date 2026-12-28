@@ -6,6 +6,7 @@ The local example remains runnable with generated mock credentials.
 
 | Setting | Purpose |
 | --- | --- |
+| `ledger.tenants.NAME.concurrency` | Optional shared request cap from 1 to the global request limit. [Tenant admission](budgets.md#limit-concurrent-work) |
 | `listener` | Data-plane literal IP socket. Defaults to `127.0.0.1:8080`. |
 | `deployment.trusted_tls_proxy` | Opt in to a specific RFC 1918 IPv4 or IPv6 unique-local address behind a trusted TLS proxy. |
 | `deployment.public_providers` | Explicitly enable configured official public HTTPS targets. |

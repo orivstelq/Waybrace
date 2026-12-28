@@ -538,6 +538,7 @@ impl Routing {
                 }
                 let reservation = Reservation {
                     request_id: &context.request_id,
+                    guard: context.guard.as_ref(),
                     ordinal: id.ordinal,
                     key: key_id,
                     target: &target.name,
@@ -550,13 +551,15 @@ impl Routing {
                 };
                 let reservation_result = self
                     .ledger
-                    .bounded(
+                    .bounded_write(
                         attempt_deadline,
                         self.ledger.reserve(reservation, ledger::unix_time()),
                     )
                     .await
                     .map_err(|error| match error {
                         ledger::Error::BudgetExceeded => F::Budget,
+                        ledger::Error::Duplicate => F::Duplicate,
+                        ledger::Error::GuardCapacity => F::GuardCapacity,
                         _ => F::Ledger,
                     });
                 let durable_id = match reservation_result {
@@ -578,7 +581,7 @@ impl Routing {
                 if *shutdown.borrow() || Instant::now() >= attempt_deadline {
                     let _ = self
                         .ledger
-                        .bounded(
+                        .bounded_write(
                             context.deadline,
                             self.ledger.release_unused(&durable_id, ledger::unix_time()),
                         )
@@ -590,7 +593,7 @@ impl Routing {
                     });
                 }
                 self.ledger
-                    .bounded(
+                    .bounded_write(
                         attempt_deadline,
                         self.ledger.dispatch(&durable_id, ledger::unix_time()),
                     )

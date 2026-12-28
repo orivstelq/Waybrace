@@ -12,10 +12,10 @@ The public site lives in `site/`. Serve that directory at the project path,
 including the trailing slash for `demo/`. It contains only static files.
 
 Run `python3 scripts/record-demo.py target/release/waybrace` to replace
-the four synthetic recordings after validating replay and ledger totals.
+the six synthetic recordings after validating replay and ledger totals.
 Run `scripts/check-browser.py` with Playwright and Chromium against the
 same binary to test the local console and the project path. Pass
-`--capture` to refresh the screenshot. Review any changes before publishing.
+`--capture` to refresh the screenshot. Set `AXE_JS` to a local axe-core script to check WCAG A and AA rules at each layout checkpoint. Review any changes before publishing.
 
 ## Build and inspect
 
@@ -75,7 +75,11 @@ gh workflow run candidate.yml --ref "$branch" -f candidate="$candidate"
 The workflow checks the supplied SHA against the triggering commit and
 checkout. It builds with the pinned Debian Bookworm images, tests the
 unprivileged runtime against loopback mocks and extracts the binary,
-notices and inventory to package the same executable. Updates from Debian
+notices and inventory to package the same executable. Before upload it
+checks dynamic dependencies and glibc symbol versions, verifies both
+historical Linux archives against pinned SHA-256 values, runs the upgrade
+drills below and exercises the extracted scenarios, stress and benchmark
+commands. Updates from Debian
 package repositories can vary between builds. Archive normalization alone
 does not establish reproducible native builds.
 
@@ -95,10 +99,13 @@ python3 scripts/release_lab.py stress --bin ./waybrace
 python3 scripts/release_lab.py benchmark --bin ./waybrace
 ```
 
-The two-binary check uses v0.1.0 to create a temporary database, including
+Run the two-binary check with both v1.0.0 and v0.1.0. It creates a temporary
+database including
 settled and uncertain attempts, a revoked key and recorded requests.
 It starts the candidate, checks the new migration, compares historical
-rows and tests access and exclusive ownership. For earlier fixtures, run
+rows including any enrolled tenants, and tests access and exclusive ownership.
+It checks SQLite backups before and after upgrade, starts the restored
+candidate and retries a guarded POST. For earlier fixtures, run
 `python3 scripts/verify-upgrade.py M3_BINARY M4_BINARY CANDIDATE_BINARY`.
 
 Stress starts with eight requests, including one valid 4 KiB prompt whose

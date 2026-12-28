@@ -88,6 +88,13 @@ responses. Use documented text-capable models and supply accurate pricing.
   Use 408 when a request body takes its entire request budget to arrive.
   Emit bounded `Retry-After` only when a delay is known.
 
+Chat supports an optional [Idempotency-Key](docs/reference.md#duplicate-dispatch-guard).
+Claim a key-scoped digest with the first reservation. Reject repeats at
+reservation with 409. Pending and unresolved work never expires. Allow
+reuse after proven first non-dispatch or 24 hours after full financial
+closure. Bound the store separately per active key and fail closed on
+exhaustion. Do not retain responses or change internal retry policy.
+
 ## Layers and provider adapters
 
 Axum and Tower own ingress, request limits, and response transport under Tokio.
@@ -171,6 +178,10 @@ saturating at burst capacity. A backward clock sample adds no credit.
 Invalid, forbidden, and capacity-rejected requests consume no quota.
 Return 429 with whole seconds rounded up to the next token on rate exhaustion.
 Return 429 for key concurrency and 503 for global concurrency.
+An optional tenant concurrency limit applies before global admission.
+Share permits across the verified pool membership, return 429 at the cap
+and hold the permit until connection teardown. A policy reload cannot
+replace live capacity controls.
 
 ## Circuit breaker
 
@@ -390,6 +401,8 @@ environment proxy settings or accept client-supplied outbound headers.
 | WB-INV-010 | A client cannot choose arbitrary upstream URLs. | M5 local and public destination policy verified | TLS socket tests prove approved dialing and preserved SNI, reject a mixed rebinding result, wrong hostname, untrusted certificates, redirects and ambient proxy use. Live provider traffic is outside validation. |
 | WB-INV-011 | Operational monitoring cannot mutate gateway state. | M4 implemented | Socket tests isolate listeners and reject unauthorized access, mutation methods and arbitrary query input. Reading goes through a bounded SQLite read-only connection pool. |
 | WB-INV-012 | Queues, buffers, retries, request bodies, and relevant concurrency have explicit bounds. | M5 bounded under synthetic system tests | Local fault and stress harnesses check observed sends, budgets, pressure and cleanup. Socket tests exercise downstream backpressure. Production capacity is workload-dependent. |
+| WB-INV-013 | A guarded resubmission cannot start a second schedule within retention. | Migration 4 | Socket races, recovery at both commits, reconciliation, quota and restore tests. |
+| WB-INV-014 | Tenant admission limits aggregate active requests across keys. | V1.1 | Hold a stream across reload, deny sibling work, complete peer work and restore slots after teardown. |
 
 See [candidate invariant evidence](docs/invariants.md) for the implementation locations, executed tests, and limitations.
 
@@ -403,6 +416,8 @@ See [candidate invariant evidence](docs/invariants.md) for the implementation lo
 | M3 — Durable budget and usage ledger | Verify SQLx migrations and SQLite WAL durability settings. Exercise concurrent budget admission, attribution across retries, idempotent settlement, uncertain usage, and restart recovery from pre- and post-dispatch states. |
 | M4 — Observability and reliability simulation | Verify Prometheus metrics, sanitized structured tracing and inspection, optional OpenTelemetry export, deterministic replay and seeded local faults, plus read-only Ratatui monitoring against real test state. |
 | M5 — Hardening and public release | Review the complete system against all invariants. Execute resource-bound stress tests and document reproducible benchmark procedures and actual results. Verify installation, Docker packaging, and standalone release artifacts. Publish publicly only after approval. |
+| V1.1 — Duplicate dispatch | Verify scoped atomic admission, expiry, exhaustion, crash recovery, migration and backup on loopback fixtures. |
+| V1.1 — Workload isolation | Check configuration bounds, cross-key contention, peer progress and permit release after error, timeout and disconnect. |
 
 ## Explicit limitations
 
