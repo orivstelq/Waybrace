@@ -1,13 +1,19 @@
 # Local multi-provider quickstart
 
-Run from a source checkout with the installed executable on PATH.
+Run from a source checkout with Rustup, CMake, a native C toolchain and Python 3.11 or later.
 For a binary archive, use the [bundled demo](install.md). Add `--top` from
 an interactive terminal to attach the monitor during the demonstration.
 
 ```sh
 cargo build --locked --release
-python3 scripts/release_lab.py demo --top
+export PATH="$PWD/target/release:$PATH"
+waybrace check-config --config waybrace.example.toml
+python3 scripts/release_lab.py demo
 ```
+
+The demo checks budget denial, a 409 with one observed dispatch, a 429
+for sibling keys, peer success and recovery. For individual fault results
+run `python3 scripts/release_lab.py scenarios`.
 
 To start the same gateway and mocks for manual requests, use the following
 steps.
@@ -53,6 +59,18 @@ curl --noproxy '*' -fsSN --header "@$workdir/gateway.header" \
   --header 'Content-Type: application/json' \
   --data '{"model":"ollama-demo","messages":[{"role":"user","content":"Hello"}],"stream":true}' \
   http://127.0.0.1:8080/v1/chat/completions
+```
+
+Try one guarded operation twice. Expect HTTP 200 followed by 409. Use
+a fresh value for a new operation. [Retention and errors](reference.md#duplicate-dispatch-guard)
+
+```sh
+for i in 1 2; do
+  curl --noproxy '*' -si --header "@$workdir/gateway.header" \
+    --header 'Content-Type: application/json' --header 'Idempotency-Key: local-example-1' \
+    --data '{"model":"demo","messages":[{"role":"user","content":"Hello"}]}' \
+    http://127.0.0.1:8080/v1/chat/completions
+done
 ```
 
 Collect an accounted fallback request ID and inspect its completed record.

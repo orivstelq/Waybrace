@@ -23,6 +23,7 @@ Rustup, CMake and a native C toolchain from the checkout.
 
 ```sh
 cargo build --locked --release
+target/release/waybrace check-config --config waybrace.example.toml
 python3 scripts/release_lab.py demo
 ```
 
@@ -36,7 +37,8 @@ python3 scripts/release_lab.py demo --bin ./waybrace
 
 The demo needs Python 3.11 or newer. It creates temporary keys, starts
 loopback providers, sends buffered and streaming requests, replays an
-accounted fallback and exercises a budget denial. No vendor account is
+accounted fallback and exercises a budget denial. It also submits a guarded
+request twice and runs two tenants against a slow stream. No vendor account is
 required. To send your own requests, follow the [manual quickstart](docs/quickstart.md).
 
 For a source build with Rustup, run `cargo install --locked --path .`
@@ -46,11 +48,14 @@ from the checkout. The pinned compiler is Rust 1.100.1.
 
 ![Requests in the local console during a synthetic run](site/requests.png)
 
-The [recorded demo](https://orivstelq.github.io/Waybrace/demo/) contains four verified mock recordings.
+The [recorded demo](https://orivstelq.github.io/Waybrace/demo/) shows published mock recordings. The local source also covers duplicate
+rejection and tenant overload.
 It runs independently of the authenticated local console.
 
 | Task | Guide |
 | --- | --- |
+| Protect repeated chat submissions | [Idempotency-Key contract](docs/reference.md#duplicate-dispatch-guard) |
+| Limit concurrent work across keys | [Tenant capacity](docs/budgets.md#limit-concurrent-work) |
 | Connect Python and JavaScript applications | [SDK examples](docs/clients.md) |
 | Check fields, limits and supported messages | [API and configuration reference](docs/reference.md) |
 | Select a canary, compare revisions and roll back | [Routing policy](docs/policy.md) |
@@ -74,6 +79,15 @@ It runs independently of the authenticated local console.
   interoperability and physical power-loss durability remain unverified.
 * Text chat is the supported subset. Tools, multimodal content and the
   Responses API are outside it. Anthropic Messages is an upstream protocol.
+
+## Upgrading from v1.0.0
+
+The v1.1.0 candidate applies migration 4 on writable open. Stop Waybrace
+and [back up the ledger](docs/recovery.md) first. Existing clients can omit
+the header. To protect a submission, use one random `Idempotency-Key` per
+operation under the same gateway key. A duplicate at reservation returns
+409 without replaying the original response. Pending liabilities keep the
+guard open. Tenant concurrency caps are opt-in and require a restart.
 
 ## Upgrading from v0.1.0
 

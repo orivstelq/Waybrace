@@ -95,10 +95,13 @@ python3 scripts/release_lab.py stress --bin ./waybrace
 python3 scripts/release_lab.py benchmark --bin ./waybrace
 ```
 
-Run the two-binary check with both v1.0.0 and v0.1.0 to create a temporary database, including
+Run the two-binary check with both v1.0.0 and v0.1.0. It creates a temporary
+database including
 settled and uncertain attempts, a revoked key and recorded requests.
 It starts the candidate, checks the new migration, compares historical
-rows including any enrolled tenants, and tests access and exclusive ownership. It checks SQLite backups before and after upgrade, starts the restored candidate and retries a guarded POST. For earlier fixtures, run
+rows including any enrolled tenants, and tests access and exclusive ownership.
+It checks SQLite backups before and after upgrade, starts the restored
+candidate and retries a guarded POST. For earlier fixtures, run
 `python3 scripts/verify-upgrade.py M3_BINARY M4_BINARY CANDIDATE_BINARY`.
 
 Stress starts with eight requests, including one valid 4 KiB prompt whose

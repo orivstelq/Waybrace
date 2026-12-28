@@ -132,3 +132,12 @@ Start from the beginning for a new report.
 
 Exports omit credentials, digests, prompts and completions. Protect these
 files because they identify keys, tenant names, models, prices and usage.
+
+## Duplicate submissions and financial exposure
+
+[Guarded chat](reference.md#duplicate-dispatch-guard) claims an identifier
+in the same transaction as the first reservation. A 409 creates no new
+attempt or journal entry. An earlier uncertain attempt still counts against
+all applicable budgets even if a fallback later settles. Closing the last
+liability starts the 24-hour reuse window. Revocation and guard expiry
+never refund a charge or resolve a liability.

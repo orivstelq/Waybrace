@@ -107,3 +107,22 @@ alias by status. Keep private customer details out of identifiers.
 Tenant budgets share accounting within one trusted operator domain.
 Restrict write access to the configuration directory and control who may
 signal the process. Administrative write operations remain offline.
+
+## Guard and workload boundaries
+
+Treat an idempotency identifier as untrusted metadata. Use an opaque,
+high-entropy operation ID. Keep it out of proxy logs. The ledger stores
+a domain-separated SHA-256 digest scoped by verified key ID. It is
+possible to guess low-entropy values offline. The gateway never forwards
+the header or returns an earlier response. Rejecting a duplicate still
+uses request, rate and short-lived target capacity. A holder of a gateway
+credential can consume its guard quota and its pool's shared capacity.
+Keep credentials separate across trust boundaries.
+
+The 64 active keys can each retain 16,384 guards. Revocation permanently
+disables that identity and retires its guards. Charges, unresolved exposure
+and the financial journal have independent lifetimes. Monitor disk use.
+Protect the host clock and backups. A shared listener, provider breaker,
+SQLite writer and global slots remain common resources. Workload limits
+cannot prevent ingress pressure or isolate providers from other tenants'
+upstream failures. [Guard behavior](reference.md#duplicate-dispatch-guard)

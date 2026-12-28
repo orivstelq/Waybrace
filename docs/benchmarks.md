@@ -1,5 +1,39 @@
 # Local benchmarks and stress tests
 
+## V1.1 reproduction
+
+Use Rust 1.100.1 and Python 3.12. Build each revision separately with
+`cargo build --locked --release`. Save the binaries as `$baseline` and
+`$candidate` and run both with the v1.1 source harness on the same host.
+The following example uses five pairs, reversing the order on even rounds.
+Run without other builds or benchmarking jobs.
+
+```sh
+set -e
+out=$(mktemp -d)
+for i in 1 2 3 4 5; do
+  for version in $(if [ $((i%2)) -eq 1 ]; then echo baseline candidate; else echo candidate baseline; fi); do
+    bin="$baseline"
+    if [ "$version" = candidate ]; then bin="$candidate"; fi
+    python3 scripts/release_lab.py benchmark --samples 500 --workers 8 --repetitions 1 \
+      --bin "$bin" > "$out/pair-$i-$version.json"
+  done
+done
+python3 scripts/release_lab.py benchmark --admission --samples 500 --workers 8 \
+  --repetitions 5 --bin "$candidate" > "$out/admission.json"
+cargo test --release --locked --bin waybrace benchmark_exposure -- --ignored --nocapture
+```
+
+The second pass compares unguarded requests with unique guarded operations,
+tenant budgets with and without a 16-slot tenant cap, and both controls
+together. Warmups use distinct identifiers. One active client key sends all
+measured work. The tenant fault scenario separately exercises competing
+keys. Check HTTP outcomes, actual receipts, durable markers and stored trace
+counts before comparing latency. Counts for markers and records include
+12 warmups. Client timings and throughputs exclude them.
+
+## Historical measurements
+
 The workload is synthetic. Measurements use the optimized Waybrace binary
 on an Apple M2 with 8 logical CPUs and macOS 27.2.1 (arm64), built with
 Rust 1.100.1. The client, gateway, Python mock, and file-backed SQLite
@@ -12,7 +46,7 @@ python3 scripts/release_lab.py stress --samples 240 --workers 24
 python3 scripts/release_lab.py benchmark --samples 120 --workers 8 --repetitions 3
 ```
 
-## Paired macOS runs
+### Paired macOS runs
 
 Use the same 0.2.0 harness for both binaries. Pass `--bin PATH` after
 `benchmark` to select each executable. Run the published 0.1.0 first and
@@ -53,7 +87,7 @@ eight-worker p99 rose from 71.388 to 91.271 ms and throughput fell from
 measurement periods, shared CPU and a small sample of tail events limit
 the comparison. Do not infer production capacity or real model latency.
 
-## Fault and stress workload
+### Fault and stress workload
 
 The new stress harness sends a known over-budget request in an opening
 wave of eight, then saturates the remaining slots. A 240-request run

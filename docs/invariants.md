@@ -14,6 +14,8 @@
 | WB-INV-010 | `destination.rs`, `config.rs`, `transport.rs` | `validated_dns_socket_preserves_sni_and_never_resolves_again_after_rebind` exercises the connector. Other TLS tests reject wrong host, untrusted roots, redirects, mixed results and proxy bypass attempts. Client URL override tests exercise the ingress. | Public connectivity relies on host routing and trust roots. |
 | WB-INV-011 | `operations/api.rs`, `operations/store.rs` | `m4_operational_access_metrics_and_replay_match_durable_fallback` rejects unauthenticated and mutating calls. `m4_scraping_an_open_breaker_preserves_generation_and_counts_recovery` observes breaker state without modifying it. | The operator still has separate offline ledger and key commands. |
 | WB-INV-012 | Admission, transport, ledger, resolver, and operations resource limits | The 19 release fault scenarios, concurrent stress harness, real downstream backpressure test, and bounded worker and collector tests exercise limits and teardown. | Workloads are local and synthetic. They establish no production throughput guarantee. |
+| WB-INV-013 | `ledger/guard.rs`, migration 4 | Parallel socket submissions, crash barriers, interrupted streams, quota, expiry, rollback and restored guards. | One gateway key and authoritative ledger. No replay or provider execution guarantee. |
+| WB-INV-014 | `admission.rs`, `server.rs` | Sibling denial and peer completion across a held stream, reload, cancellation and timeout. | No fairness or reserved provider share. |
 
 The historical upgrade procedure builds the two previous milestone commits,
 creates native fixture databases with each binary, and compares the actual

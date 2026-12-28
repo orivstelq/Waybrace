@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0 (unreleased)
+
+- Claim optional [Idempotency-Key](docs/reference.md#duplicate-dispatch-guard)
+  identifiers transactionally by gateway key. Return 409 on reuse within
+  retention. Migration 4 requires a [backup](docs/recovery.md) first.
+- Add optional shared [tenant concurrency](docs/budgets.md#limit-concurrent-work)
+  and a distinct 429 response. Preserve existing limits when omitted.
+- Coordinate SQLite writers within existing deadlines. Keep separate
+  reservation and dispatch commits and the previous commercial retry policy.
+- Report admission denials in metrics, the local console and terminal.
+  Extend the loopback lab, recorded demo and upgrade checks.
+
 ## v1.0.0
 
 - Added a read-only local [operator console](docs/operations.md#browser-console)
