@@ -1,5 +1,8 @@
 # Local benchmarks and stress tests
 
+See the [v1.1 results](v1.1-verification.md#performance) and
+[per-run measurements](v1.1-benchmarks.csv).
+
 ## V1.1 reproduction
 
 Use Rust 1.100.1 and Python 3.12. Build each revision separately with

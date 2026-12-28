@@ -97,6 +97,6 @@ before opening it for writes. Existing aliases keep ordered routing
 unless weights are configured. Tenant enrollment is optional and permanent
 for each enrolled key.
 
-[Website](https://orivstelq.github.io/Waybrace/) · [Brand assets](docs/branding.md) · [Verification](docs/v1-verification.md) · [Specification](SPEC.md) · [Design decisions](docs/decisions.md) ·
+[Website](https://orivstelq.github.io/Waybrace/) · [Brand assets](docs/branding.md) · [V1.1 verification](docs/v1.1-verification.md) · [V1.0 verification](docs/v1-verification.md) · [Specification](SPEC.md) · [Design decisions](docs/decisions.md) ·
 [Contributing](CONTRIBUTING.md) · [Release checks](docs/release.md) ·
 [Apache License 2.0](LICENSE)
