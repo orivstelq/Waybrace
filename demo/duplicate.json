@@ -1,0 +1,96 @@
+{
+  "inspection": {
+    "trace_status": "complete",
+    "trace": {
+      "schema": 1,
+      "algorithm": 2,
+      "request_id": "wb-68da97db4256590e9ed0d5fb4e99b40f-0000000000000000",
+      "alias": "demo",
+      "captured_at": 1798420963,
+      "candidates": [
+        {
+          "mock": true,
+          "target": "openai",
+          "cap": 2
+        },
+        {
+          "mock": true,
+          "target": "anthropic",
+          "cap": 1
+        },
+        {
+          "mock": false,
+          "target": "ollama",
+          "cap": 1
+        }
+      ],
+      "policy": {
+        "max_attempts": 4,
+        "initial_ms": 50,
+        "max_ms": 1000
+      },
+      "deadline_ns": 3200000000,
+      "events": [
+        {
+          "event": "decision",
+          "at_ns": 93917,
+          "target": "openai",
+          "available": "ready",
+          "breaker": {
+            "stage": "closed",
+            "generation": 0
+          },
+          "result": {
+            "kind": "dispatch",
+            "value": 1
+          }
+        },
+        {
+          "event": "stage",
+          "ordinal": 1,
+          "phase": "capacity_acquired"
+        },
+        {
+          "event": "breaker_admission",
+          "ordinal": 1,
+          "generation": 0
+        },
+        {
+          "event": "attempt_end",
+          "at_ns": 308417,
+          "ordinal": 1,
+          "outcome": {
+            "kind": "failed",
+            "failure": {
+              "kind": "duplicate",
+              "retry_after": null
+            }
+          }
+        }
+      ],
+      "committed_after": 4,
+      "duration_ns": 389792,
+      "committed": true,
+      "http_status": 409,
+      "delivery": "finished",
+      "complete": true
+    },
+    "accounting": []
+  },
+  "budget": {
+    "day_utc": 20815,
+    "scope": "instance",
+    "limit_micro": 100000,
+    "settled_micro": 0,
+    "reserved_micro": 0,
+    "unresolved_micro": 247,
+    "remaining_micro": 99753,
+    "exhausted": false
+  },
+  "workload": {
+    "original_status": 200,
+    "aborted": true,
+    "dispatches": 1,
+    "markers": 1
+  }
+}
