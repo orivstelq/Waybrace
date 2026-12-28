@@ -533,23 +533,30 @@ def percentile(samples, percentile):
     return round(1000*ordered[max(0, (len(ordered)*percentile+99)//100-1)],3)
 
 
-def measurements(executable, samples, repetitions, workers):
-    def timed(f, mode):
+def measurements(executable, samples, repetitions, workers, admission=False):
+    def timed(f, mode, index):
         if mode == "direct":
             data = payload("mock-text", False)
             return request(f.mock_port, "/v1/chat/completions", f.env["WAYBRACE_MOCK_TOKEN"], data=data)
-        return f.chat(stream=mode=="stream")
+        guard = f"sample-{index}" if mode in {"guarded","combined"} else None
+        return f.chat(stream=mode=="stream", guard=guard)
 
     runs=[]
-    for mode, parallel, recording in (
+    modes = (
         ("direct",1,False),("nonstream",1,False),("stream",1,False),
         ("concurrent",workers,False),("ledger_contention",16,False),("recording",workers,True),
-    ):
+    )
+    if admission:
+        modes = [(name, workers, False) for name in
+                 ("concurrent","guarded","pooled","tenant_cap","combined")]
+    for mode, parallel, recording in modes:
         for run in range(repetitions):
-            with lab(executable, observe=recording, records=recording) as f:
-                work = lambda _: timed(f, mode)
+            with lab(executable, observe=recording, records=recording,
+                     pooled=mode in {"pooled","tenant_cap","combined"},
+                     tenant_cap=16 if mode in {"tenant_cap","combined"} else None) as f:
+                work = lambda i: timed(f, mode, i)
                 warm = time.monotonic()
-                for index in range(12):
+                for index in range(-12, 0):
                     assert work(index).status == 200
                 warm = time.monotonic()-warm
                 before = f.mock_count()
@@ -574,6 +581,11 @@ def measurements(executable, samples, repetitions, workers):
                 peak = f.stop_and_measure_peak()
                 rows, actual, marked = f.attributable() if mode!="direct" else ([],f.mock_count(),0)
                 assert actual-before == len(completed) or mode!="direct"
+                stored = None
+                if recording:
+                    with sqlite3.connect(f"file:{f.directory/'waybrace.sqlite3'}?mode=ro",uri=True) as db:
+                        stored = db.execute("SELECT count(*) FROM operational_records").fetchone()[0]
+                assert mode == "direct" or len({r["request_id"] for r in rows}) == len(rows)
                 size = sum(p.stat().st_size for p in f.directory.glob("waybrace.sqlite3*") if p.is_file())
                 runs.append({"scenario":mode,"repetition":run+1,"workers":parallel,"samples":samples,
                              "seconds":round(elapsed,3),"warmup_seconds":round(warm,3),
@@ -582,7 +594,7 @@ def measurements(executable, samples, repetitions, workers):
                              "first_event_ms":{f"p{n}":percentile(first,n) for n in (50,95,99)} if first else None,
                              "peak_gateway_rss_kib":peak,
                              "post_workload_gateway_rss_kib":int(rss),"measured_gateway_cpu_seconds":round(cpu_used,3),"db_bytes":size,"upstream_received":actual-before,
-                             "total_run_markers_including_warmup":marked})
+                             "records_including_warmup":stored,"total_run_markers_including_warmup":marked})
     processor = platform.processor()
     if platform.system() == "Darwin":
         processor = subprocess.check_output(["sysctl","-n","machdep.cpu.brand_string"],text=True).strip()
@@ -642,6 +654,7 @@ def main():
     parser.add_argument("--samples",type=int,default=None)
     parser.add_argument("--workers",type=int,default=None)
     parser.add_argument("--repetitions",type=int,default=3)
+    parser.add_argument("--admission",action="store_true",help="Benchmark guards and tenant limits on v1.1")
     parser.add_argument("--top",action="store_true",help="Attach the monitor during the demo")
     args=parser.parse_args()
     executable=args.bin.resolve(strict=True)
@@ -651,12 +664,14 @@ def main():
     workers = args.workers or (24 if args.mode=="stress" else 8)
     if not 100<=n<=2000 or not 1<=workers<=32 or not 1<=args.repetitions<=5:
         parser.error("use 100–2,000 samples, 1–32 workers, and 1–5 repetitions")
+    if args.admission and args.mode != "benchmark":
+        parser.error("--admission requires benchmark")
     if args.mode=="demo":
         demo(executable,args.top)
     else:
         result = {"scenarios": lambda:scenarios(executable),
                   "stress": lambda:stress(executable,n,workers),
-                  "benchmark":lambda:measurements(executable,n,args.repetitions,workers)}[args.mode]()
+                  "benchmark":lambda:measurements(executable,n,args.repetitions,workers,args.admission)}[args.mode]()
         print(json.dumps(result,indent=2,sort_keys=True))
 
 

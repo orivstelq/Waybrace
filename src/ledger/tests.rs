@@ -211,6 +211,7 @@ async fn secondary(ledger: &Ledger) -> Ledger {
         .unwrap();
     Ledger {
         pool,
+        write_turn: Default::default(),
         _ownership: ledger._ownership.try_clone().unwrap(),
         config: ledger.config.clone(),
     }
@@ -659,6 +660,7 @@ async fn m4_migration_preserves_a_live_m3_database() {
             .await
             .unwrap(),
         config: settings.clone(),
+        write_turn: Default::default(),
         _ownership: ownership,
     };
     ledger.import_keys(&gateway).await.unwrap();
@@ -1154,4 +1156,27 @@ async fn guard_claim_rolls_back_with_denied_or_failed_reservation() {
         .await
         .unwrap();
     guarded(&ledger, "test", 1, DAY).await.unwrap();
+}
+
+#[tokio::test]
+async fn writer_wait_counts_toward_deadline_and_cannot_dispatch_later() {
+    let (_dir, _, ledger) = fixture(50, 50).await;
+    let turn = ledger.write_turn.lock().await;
+    let result = ledger
+        .bounded_write(
+            Instant::now() + Duration::from_millis(15),
+            guarded(&ledger, "expired", 1, DAY),
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Timeout)));
+    drop(turn);
+    let id = ledger
+        .bounded_write(
+            Instant::now() + Duration::from_secs(2),
+            guarded(&ledger, "live", 1, DAY),
+        )
+        .await
+        .unwrap();
+    assert_eq!(count(&ledger).await, 1);
+    assert_eq!(state(&ledger, &id).await.0, "reserved");
 }

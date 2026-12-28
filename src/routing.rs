@@ -551,7 +551,7 @@ impl Routing {
                 };
                 let reservation_result = self
                     .ledger
-                    .bounded(
+                    .bounded_write(
                         attempt_deadline,
                         self.ledger.reserve(reservation, ledger::unix_time()),
                     )
@@ -581,7 +581,7 @@ impl Routing {
                 if *shutdown.borrow() || Instant::now() >= attempt_deadline {
                     let _ = self
                         .ledger
-                        .bounded(
+                        .bounded_write(
                             context.deadline,
                             self.ledger.release_unused(&durable_id, ledger::unix_time()),
                         )
@@ -593,7 +593,7 @@ impl Routing {
                     });
                 }
                 self.ledger
-                    .bounded(
+                    .bounded_write(
                         attempt_deadline,
                         self.ledger.dispatch(&durable_id, ledger::unix_time()),
                     )

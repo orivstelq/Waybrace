@@ -84,9 +84,10 @@ pub(super) async fn start(
     let (tx, mut rx) = mpsc::channel(cfg.queue);
     let dropped = metrics.dropped.clone();
     let pool = pool(ledger, false, WRITE_TIMEOUT);
+    let write_turn = ledger.write_turn.clone();
     // A lazy SQLite open during the first timer tick can race new readers
     // and writers. Finish the first bounded pass before announcing readiness.
-    cleanup_batch(&pool, cfg, &dropped).await;
+    cleanup_batch(&pool, cfg, &dropped, &write_turn).await;
     workers.spawn(move |mut stop| async move {
         let period = Duration::from_secs(10);
         let mut cleanup = interval_at(Instant::now() + period, period);
@@ -97,16 +98,16 @@ pub(super) async fn start(
                 _ = stop.changed() => {
                     rx.close();
                     while let Some(trace) = rx.recv().await {
-                        persist(&pool, trace, cfg, &dropped).await;
+                        persist(&pool, trace, cfg, &dropped, &write_turn).await;
                     }
                     break;
                 }
                 _ = cleanup.tick() => {
-                    cleanup_batch(&pool, cfg, &dropped).await;
+                    cleanup_batch(&pool, cfg, &dropped, &write_turn).await;
                 }
                 record = rx.recv() => {
                     let Some(trace) = record else { break };
-                    persist(&pool, trace, cfg, &dropped).await;
+                    persist(&pool, trace, cfg, &dropped, &write_turn).await;
                 }
             }
         }
@@ -115,10 +116,18 @@ pub(super) async fn start(
     tx
 }
 
-async fn cleanup_batch(pool: &SqlitePool, cfg: Records, dropped: &prometheus::IntCounterVec) {
-    if !timeout(WRITE_TIMEOUT, expire(pool, cfg))
-        .await
-        .is_ok_and(|r| r.is_ok())
+async fn cleanup_batch(
+    pool: &SqlitePool,
+    cfg: Records,
+    dropped: &prometheus::IntCounterVec,
+    write_turn: &tokio::sync::Mutex<()>,
+) {
+    if !timeout(WRITE_TIMEOUT, async {
+        let _turn = write_turn.lock().await;
+        expire(pool, cfg).await
+    })
+    .await
+    .is_ok_and(|r| r.is_ok())
     {
         dropped.with_label_values(&["retention_error"]).inc();
     }
@@ -142,6 +151,7 @@ async fn persist(
     mut trace: Trace,
     cfg: Records,
     dropped: &prometheus::IntCounterVec,
+    write_turn: &tokio::sync::Mutex<()>,
 ) {
     // Keep a surviving record explicitly incomplete after any dropped events.
     if !trace.complete {
@@ -164,8 +174,10 @@ async fn persist(
         };
         body = short;
     }
-    let inserted = timeout(
-        WRITE_TIMEOUT,
+    // One recorder can wait alongside bounded financial operations. Only
+    // serialize the INSERT, with gate wait included in the write deadline.
+    let inserted = timeout(WRITE_TIMEOUT, async {
+        let _turn = write_turn.lock().await;
         sqlx::query(
             "INSERT INTO operational_records
         (request_id, captured_at, alias, complete, body)
@@ -177,8 +189,9 @@ async fn persist(
         .bind(trace.complete)
         .bind(body)
         .bind(cfg.max_records)
-        .execute(pool),
-    )
+        .execute(pool)
+        .await
+    })
     .await;
     match inserted {
         Ok(Ok(result)) if result.rows_affected() == 1 => {}

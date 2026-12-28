@@ -309,3 +309,19 @@ into the connection's existing owner. Each request holds at most one
 target permit at a time. A tenant request cap therefore also bounds its
 concurrent local provider attempts. It cannot partition the listener,
 control work continuing remotely or guarantee service to another pool.
+
+## V1.1 SQLite writer scheduling
+
+A single-connection trial lowered concurrent tail latency but lost recording
+throughput. Independent SQLite workers were competing for the same writer.
+Let admitted requests and the one recorder wait on a shared Tokio mutex
+before acquiring a connection for one write. Include wait time in the
+operation deadline. Keep trace encoding outside the lock. Observational
+reads stay independent. The recorder keeps its own 100 ms deadline, zero
+SQLite busy wait and bounded queue. It can delay accounting briefly and
+still drop records.
+
+The mutex controls scheduling only. SQLite transactions and the unique
+constraints still arbitrate correctness, including when a cancelled SQLx
+worker finishes late. Reservation and dispatch remain separate FULL commits.
+The [paired tests](benchmarks.md) include median latency costs.

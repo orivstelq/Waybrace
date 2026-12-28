@@ -79,6 +79,7 @@ impl From<sqlx::Error> for Error {
 pub(crate) struct Ledger {
     // Drop/close the pool before releasing the advisory owner file.
     pool: SqlitePool,
+    pub(crate) write_turn: std::sync::Arc<tokio::sync::Mutex<()>>,
     _ownership: File,
     pub(crate) config: LedgerConfig,
 }
@@ -227,6 +228,7 @@ impl Ledger {
         Ok(Self {
             pool,
             _ownership: ownership,
+            write_turn: Default::default(),
             config,
         })
     }
@@ -260,6 +262,22 @@ impl Ledger {
         timeout_at(deadline.min(now + self.config.operation_timeout()), future)
             .await
             .map_err(|_| Error::Timeout)?
+    }
+
+    // SQLite admits only one writer. Wait in Tokio instead of having pool
+    // workers contend in SQLite's busy handler. Admitted requests wait,
+    // within the same operation deadline. Hold for one financial operation,
+    // never across upstream I/O, retry sleeps or downstream delivery.
+    pub(crate) async fn bounded_write<T>(
+        &self,
+        deadline: Instant,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        self.bounded(deadline, async {
+            let _turn = self.write_turn.lock().await;
+            operation.await
+        })
+        .await
     }
 
     async fn writer(&self) -> Result<Transaction<'static, Sqlite>, Error> {
@@ -804,7 +822,7 @@ impl Account {
             return Ok(());
         }
         self.ledger
-            .bounded(until, self.ledger.observe(&self.id, usage))
+            .bounded_write(until, self.ledger.observe(&self.id, usage))
             .await
             .map_err(|_| crate::failure::FailureKind::Ledger.into())
     }
@@ -817,7 +835,7 @@ impl Account {
     ) -> Result<(), crate::failure::Failure> {
         let result = self
             .ledger
-            .bounded(
+            .bounded_write(
                 until,
                 self.ledger.finalize(&self.id, usage, terminal, unix_time()),
             )
