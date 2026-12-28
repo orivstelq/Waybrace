@@ -23,6 +23,12 @@ class Site(SimpleHTTPRequestHandler):
 
 
 def fits(page):
+    if axe := os.getenv("AXE_JS"):
+        page.evaluate(Path(axe).read_text())
+        issues = page.evaluate("""async () => (await axe.run({
+          runOnly: {type:'tag', values:['wcag2a','wcag2aa','wcag21aa','wcag22aa']}
+        })).violations.map(v => [v.id, v.nodes[0].target])""")
+        assert not issues, issues
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert page.evaluate("""Array.from(document.querySelectorAll('.scroll'))
         .every(region => region.scrollWidth <= region.clientWidth || region.tabIndex === 0)""")
@@ -32,6 +38,8 @@ def console(browser, binary):
     with lab(binary, scenario="rate-fallback") as f:
         for alias in ["demo", "ollama-demo", "anthropic-demo", "open-only", "fallback-demo", "demo"]:
             assert f.chat(alias).status == 200
+        assert f.chat(guard="browser").status == 200
+        assert f.chat(guard="browser").status == 409
         page = browser.new_page(viewport={"width":1184, "height":624})
         page.set_default_timeout(5000)
         errors = []
@@ -43,6 +51,7 @@ def console(browser, binary):
         page.locator("#credential").fill(f.ops_key)
         page.keyboard.press("Enter")
         page.locator("tbody tr").nth(5).wait_for()
+        page.get_by_text("Duplicate requests 1",exact=False).wait_for()
         assert not page.locator("nav img, nav svg").count()
         assert not page.evaluate("localStorage.length || sessionStorage.length")
         assert f.ops_key not in page.content() and f.key not in page.content()
@@ -81,8 +90,11 @@ def public(browser, base):
         assert page.url == base + "demo/"
         assert page.reload().ok
         for scenario, text in [("success", "provider completed"), ("rate-fallback", "throttled"),
-                               ("postcommit", "malformed"), ("budget", "HTTP 403")]:
+                               ("postcommit", "malformed"), ("budget", "HTTP 403"),
+                               ("duplicate", "HTTP 409"), ("tenant", "HTTP 200")]:
             page.locator("#case").select_option(scenario)
+            if scenario in ("duplicate","tenant"):
+                page.wait_for_function("() => document.querySelector('[role=status]').textContent.includes('Total mock dispatches')")
             page.locator("#request").get_by_text(text, exact=False).first.wait_for()
             page.locator("#ledger table").wait_for()
             fits(page)

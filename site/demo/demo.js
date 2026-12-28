@@ -22,7 +22,17 @@ async function show() {
     if (!response.ok) throw new Error()
     const data = await response.json()
     if (current !== generation) return
-    status.textContent = descriptions[name]
+    const w = data.workload
+    if (name === 'duplicate') {
+      status.textContent = 'A stream broke after HTTP ' + w.original_status +
+        '. After restart, the same key submitted the same identifier. Total mock dispatches ' +
+        w.dispatches + ' · Durable markers ' + w.markers + '. The original liability remains open.'
+    } else if (name === 'tenant') {
+      status.textContent = 'One stream filled the first tenant’s slot. Waybrace denied ' +
+        w.tenant_rejections + ' sibling requests. The second tenant received HTTP ' +
+        w.peer_status + ' on the request below. The sibling received HTTP ' + w.recovered_status +
+        ' after timeout. Total mock dispatches ' + w.dispatches + '.'
+    } else status.textContent = descriptions[name]
     inspect(request, data.inspection)
     budget(ledger, data.budget)
   } catch {

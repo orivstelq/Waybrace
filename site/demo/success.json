@@ -4,9 +4,9 @@
     "trace": {
       "schema": 1,
       "algorithm": 2,
-      "request_id": "wb-4dd6959d72b376e4657d1644798141b2-0000000000000000",
+      "request_id": "wb-bd976e0e66ad17093980db6485169926-0000000000000000",
       "alias": "demo",
-      "captured_at": 1798321968,
+      "captured_at": 1798420962,
       "candidates": [
         {
           "mock": true,
@@ -33,7 +33,7 @@
       "events": [
         {
           "event": "decision",
-          "at_ns": 87000,
+          "at_ns": 1114000,
           "target": "openai",
           "available": "ready",
           "breaker": {
@@ -82,7 +82,7 @@
         },
         {
           "event": "attempt_end",
-          "at_ns": 4460709,
+          "at_ns": 5550417,
           "ordinal": 1,
           "outcome": {
             "kind": "succeeded"
@@ -90,7 +90,7 @@
         }
       ],
       "committed_after": 9,
-      "duration_ns": 4493625,
+      "duration_ns": 5580958,
       "committed": true,
       "http_status": 200,
       "delivery": "finished",
@@ -98,7 +98,7 @@
     },
     "accounting": [
       {
-        "id": "wb-4dd6959d72b376e4657d1644798141b2-0000000000000000-01",
+        "id": "wb-bd976e0e66ad17093980db6485169926-0000000000000000-01",
         "ordinal": 1,
         "target": "openai",
         "provider": "openai",
@@ -107,12 +107,12 @@
         "evidence_kind": "reported",
         "reserved_micro": 208,
         "charge_micro": 10,
-        "dispatched_at": 1798321968
+        "dispatched_at": 1798420962
       }
     ]
   },
   "budget": {
-    "day_utc": 20813,
+    "day_utc": 20815,
     "scope": "instance",
     "limit_micro": 100000,
     "settled_micro": 10,

@@ -149,7 +149,15 @@ impl Gateway {
     }
 
     fn admit(&self, key: &Key, scope: &RequestScope) -> Result<(), ApiError> {
-        let permits = key.admit(&self.capacity, Instant::now())?;
+        let permits = key
+            .admit(&self.capacity, Instant::now())
+            .inspect_err(|error| {
+                if matches!(error, ApiError::TenantCapacity)
+                    && let Some(observation) = &scope.context.observation
+                {
+                    observation.tenant_denied();
+                }
+            })?;
         scope.permit.set(permits).map_err(|_| ApiError::Internal)?;
         if let Some(observation) = &scope.context.observation {
             observation.admitted();

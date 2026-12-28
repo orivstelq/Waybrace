@@ -45,6 +45,13 @@ operations token in the local sign-in form. The console keeps the token
 in page memory and clears it on sign-out or navigation. Use a trusted
 browser profile. Keep this port off reverse proxies and public networks.
 
+Requests and the terminal overview show process totals for duplicate
+reservations and tenant capacity denials. These counters also appear in the
+snapshot as `duplicate_requests` and `tenant_capacity_denials`. A tenant
+denial precedes routing, so it has no trace or attempt. A duplicate reaching
+reservation can have a 409 routing trace and zero attempts. Its request ID
+belongs to the rejected POST. The original charge stays on its own ID.
+
 Requests filters the configured recent sample, ten rows per page. Select
 an ID suffix for the full ID, ordered events and ledger rows. Earlier
 records may lack duration and the position of downstream commitment.
@@ -74,6 +81,9 @@ registry has fewer than 1,200 series at the maximum target count.
 
 | Suffix | Observation |
 | --- | --- |
+| `duplicate_requests_total` | Guarded reservations refused as duplicates |
+| `guard_capacity_denials_total` | New identifiers denied by the per-key storage cap |
+| `tenant_capacity_denials_total` | Requests denied by the shared concurrency cap |
 | `authenticated_requests_total` | Accepted gateway credentials, including requests later rejected |
 | `rejected_requests_total{class}` | 4xx or 5xx headers handed to Hyper, grouped by `client` or `server` |
 | `upstream_dispatches_total` | Transport starts HTTP execution after a durable dispatch marker. This cannot determine remote receipt. |

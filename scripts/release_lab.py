@@ -172,18 +172,13 @@ burst=3
 concurrency=1
 '''
         self.pooled = pooled
-        if pooled:
-            config += """
-[ledger.tenants.alpha]
-keys=["synthetic","sibling"]
-limit_micro=50000
-[ledger.tenants.beta]
-keys=["peer"]
-limit_micro=50000
-"""
         if tenant_cap is not None:
             assert pooled and 1 <= tenant_cap <= 16
-            config = config.replace("keys=[", f"concurrency={tenant_cap}\nkeys=[")
+        if pooled:
+            for tenant, keys in (("alpha", ["synthetic","sibling"]), ("beta", ["peer"])):
+                config += f"\n[ledger.tenants.{tenant}]\nkeys={json.dumps(keys)}\nlimit_micro=50000\n"
+                if tenant_cap is not None:
+                    config += f"concurrency={tenant_cap}\n"
         if paced:
             config = config.replace("attempts = 2", "attempts = 2\nconcurrency = 1")
         if scenario == "recovery":
@@ -336,28 +331,39 @@ CASES = (
 
 def tenant_scenario(executable):
     with lab(executable, scenario="saturation", pooled=True, tenant_cap=1, delay=1500) as f:
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            first = pool.submit(f.chat, "demo", True)
-            deadline = time.monotonic() + WAIT
-            while f.snapshot()["active_streams"] != 1:
-                assert time.monotonic() < deadline
-                time.sleep(.005)
-            denials = [pool.submit(f.chat, key=f.sibling, guard="after") for _ in range(6)]
-            peer = pool.submit(f.chat, key=f.peer, guard="after")
-            for call in denials:
-                reply = call.result(timeout=WAIT)
-                assert reply.status == 429 and json.loads(reply.data)["error"]["code"] == "tenant_capacity_exhausted"
-            assert peer.result(timeout=WAIT).status == 200
-            assert first.result(timeout=WAIT).aborted
-        assert f.chat(key=f.sibling, guard="after").status == 200
+        return tenant_workload(f)[0]
+
+
+def tenant_workload(f):
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        first = pool.submit(f.chat, "demo", True)
+        deadline = time.monotonic() + WAIT
+        while f.snapshot()["active_streams"] != 1:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        denials = [pool.submit(f.chat, key=f.sibling, guard="after") for _ in range(6)]
+        peer = pool.submit(f.chat, key=f.peer, guard="after")
+        for call in denials:
+            reply = call.result(timeout=WAIT)
+            assert reply.status == 429 and json.loads(reply.data)["error"]["code"] == "tenant_capacity_exhausted"
+        assert peer.result(timeout=WAIT).status == 200
+        assert first.result(timeout=WAIT).aborted
+    recovered = f.chat(key=f.sibling, guard="after")
+    assert recovered.status == 200
+    while True:
         snap = f.snapshot()
-        assert all(snap[k] == 0 for k in ("active_requests","active_streams","active_attempts"))
-        assert all(t["acquired"] == 0 for t in snap["targets"])
-        rows, actual, marked = f.attributable()
-        assert actual == marked == len(rows) == 3
-        assert [r["state"] for r in rows] == ["uncertain","settled","settled"]
-        return {"scenario":"tenant-overload", "tenant_rejections":len(denials),
-                "peer_status":200, "recovered_status":200, "markers":marked,"dispatches":actual}
+        if all(snap[k] == 0 for k in ("active_requests","active_streams","active_attempts")) and all(
+                t["acquired"] == 0 for t in snap["targets"]):
+            break
+        assert time.monotonic() < deadline
+        time.sleep(.005)
+    rows, actual, marked = f.attributable()
+    assert actual == marked == len(rows) == 3
+    assert [r["state"] for r in rows] == ["uncertain","settled","settled"]
+    assert f.metric("tenant_capacity_denials_total") == snap["tenant_capacity_denials"] == len(denials)
+    report = {"scenario":"tenant-overload", "tenant_rejections":len(denials),
+              "peer_status":peer.result().status, "recovered_status":recovered.status, "markers":marked,"dispatches":actual}
+    return report, peer.result()
 
 
 def guarded_scenarios(executable):
@@ -368,8 +374,11 @@ def guarded_scenarios(executable):
             replies = list(pool.map(lambda _: f.chat(guard=tag), range(8)))
         assert Counter(r.status for r in replies) == {200:1, 409:7}
         assert f.mock_count() == 1
+        assert f.metric("duplicate_requests_total") == f.snapshot()["duplicate_requests"] == 7
         assert f.chat(key=f.sibling, guard=tag).status == 200
         assert f.chat(key=f.peer, guard=tag).status == 200
+        assert tag.encode() not in request(f.ops_port, "/metrics", f.ops_key).data
+        assert tag not in json.dumps(f.snapshot())
         f.stop_gateway()
         f.command("keys","revoke","--id","sibling")
         f.serve()
@@ -631,6 +640,12 @@ def demo(executable, top):
         replay=f.command("replay",trace,"--output","json",configured=False)
         assert json.loads(replay)["status"]=="ok"
         print("Inspection",inspected["trace_status"],"and replay",replay.decode().strip())
+        tag = "demo-guard"
+        before = f.mock_count()
+        assert f.chat(guard=tag).status == 200
+        duplicate = f.chat(guard=tag)
+        assert duplicate.status == 409 and f.mock_count() == before + 1
+        print("Repeated submission", duplicate.status, "with one mock dispatch")
         if top:
             terminal = {key: os.environ[key] for key in ("TERM", "NO_COLOR") if key in os.environ}
             subprocess.run([executable,"top","--config",f.config],env=f.env | terminal,check=True)
@@ -640,6 +655,7 @@ def demo(executable, top):
         rows, actual, marked=f.attributable()
         assert actual==marked and any(row["state"]=="reconciled" for row in rows)
         print(actual,"mock dispatches with durable attribution; repeated reconciliation was idempotent")
+    print(json.dumps(tenant_scenario(executable),sort_keys=True))
     for result in scenarios(executable,only={"budget","postcommit","recovery"}):
         print(json.dumps(result,sort_keys=True))
 

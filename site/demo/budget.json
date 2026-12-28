@@ -4,9 +4,9 @@
     "trace": {
       "schema": 1,
       "algorithm": 2,
-      "request_id": "wb-defa5c3f9c443d75d05fc5263474aab2-0000000000000000",
+      "request_id": "wb-8636c7ad7a2b33c233d7fe9484d49762-0000000000000000",
       "alias": "demo",
-      "captured_at": 1798321969,
+      "captured_at": 1798420963,
       "candidates": [
         {
           "mock": true,
@@ -33,7 +33,7 @@
       "events": [
         {
           "event": "decision",
-          "at_ns": 29833,
+          "at_ns": 36208,
           "target": "openai",
           "available": "ready",
           "breaker": {
@@ -57,7 +57,7 @@
         },
         {
           "event": "attempt_end",
-          "at_ns": 352625,
+          "at_ns": 222042,
           "ordinal": 1,
           "outcome": {
             "kind": "failed",
@@ -69,7 +69,7 @@
         }
       ],
       "committed_after": 4,
-      "duration_ns": 398500,
+      "duration_ns": 267625,
       "committed": true,
       "http_status": 403,
       "delivery": "finished",
@@ -78,7 +78,7 @@
     "accounting": []
   },
   "budget": {
-    "day_utc": 20813,
+    "day_utc": 20815,
     "scope": "instance",
     "limit_micro": 1,
     "settled_micro": 0,

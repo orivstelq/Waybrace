@@ -12,10 +12,10 @@ The public site lives in `site/`. Serve that directory at the project path,
 including the trailing slash for `demo/`. It contains only static files.
 
 Run `python3 scripts/record-demo.py target/release/waybrace` to replace
-the four synthetic recordings after validating replay and ledger totals.
+the six synthetic recordings after validating replay and ledger totals.
 Run `scripts/check-browser.py` with Playwright and Chromium against the
 same binary to test the local console and the project path. Pass
-`--capture` to refresh the screenshot. Review any changes before publishing.
+`--capture` to refresh the screenshot. Set `AXE_JS` to a local axe-core script to check WCAG A and AA rules at each layout checkpoint. Review any changes before publishing.
 
 ## Build and inspect
 
@@ -95,10 +95,10 @@ python3 scripts/release_lab.py stress --bin ./waybrace
 python3 scripts/release_lab.py benchmark --bin ./waybrace
 ```
 
-The two-binary check uses v0.1.0 to create a temporary database, including
+Run the two-binary check with both v1.0.0 and v0.1.0 to create a temporary database, including
 settled and uncertain attempts, a revoked key and recorded requests.
 It starts the candidate, checks the new migration, compares historical
-rows and tests access and exclusive ownership. For earlier fixtures, run
+rows including any enrolled tenants, and tests access and exclusive ownership. It checks SQLite backups before and after upgrade, starts the restored candidate and retries a guarded POST. For earlier fixtures, run
 `python3 scripts/verify-upgrade.py M3_BINARY M4_BINARY CANDIDATE_BINARY`.
 
 Stress starts with eight requests, including one valid 4 KiB prompt whose

@@ -41,6 +41,8 @@ python3 scripts/release_lab.py demo --bin ./waybrace
 The demo starts loopback fixtures on temporary ports, provisions a test
 key and sends buffered and streaming chat requests. It checks authenticated
 model discovery, fallback, inspection, replay and repeated reconciliation.
+A guarded repeat returns 409. A separate workload holds one tenant slot
+while another pool completes a request.
 The final three reports deliberately exercise a broken stream, a 403 budget
 denial and recovery after a 503. A successful run exits zero. The test
 ledger and credentials exist only for the run. Add `--top` in an interactive

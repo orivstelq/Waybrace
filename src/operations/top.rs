@@ -313,10 +313,12 @@ fn render(frame: &mut Frame, monitor: &Monitor, color: bool, now: Instant) {
                 .values()
                 .fold(0_u64, |a, b| a.saturating_add(*b));
             frame.render_widget(Paragraph::new(format!(
-                "Instance       {}\nUptime         {}s\nAuthenticated  {}\nActive         {} requests  {} streams\nUpstream       {} dispatches  {} active\nRequest rate   {} /s\nMean latency   {} ms  ({} observations)\nRecord queue   {}\nTelemetry      {} drops",
+                "Instance       {}\nUptime         {}s\nAuthenticated  {}\nActive         {} requests  {} streams\nUpstream       {} dispatches  {} active\nRequest rate   {} /s\nMean latency   {} ms  ({} observations)\nRecord queue   {}\nTelemetry      {} drops\nDenied         {} duplicate  {} tenant capacity",
                 safe(&s.instance), s.uptime_ms / 1000, s.authenticated_requests, s.active_requests, s.active_streams,
                 s.attempts, s.active_attempts, scalar(monitor.rate), scalar(s.request_latency.mean_ms),
                 s.request_latency.observations, s.record_queue_depth.map_or_else(|| "disabled".into(), |n| n.to_string()), drops,
+                s.duplicate_requests.map_or_else(|| "—".into(), |n| n.to_string()),
+                s.tenant_capacity_denials.map_or_else(|| "—".into(), |n| n.to_string()),
             )), body);
         }
         1 => {
@@ -526,7 +528,7 @@ mod tests {
     fn snapshot() -> Snapshot {
         serde_json::from_value(json!({
             "version":1,"generated_at":3,"uptime_ms":4000,"instance":"test","authenticated_requests":4,
-            "active_requests":1,"active_streams":1,"attempts":5,"active_attempts":1,
+            "duplicate_requests":7,"tenant_capacity_denials":3,"active_requests":1,"active_streams":1,"attempts":5,"active_attempts":1,
             "request_latency":{"observations":0},
             "budget":{"day_utc":334,"scope":"instance","limit_micro":45,"reserved_micro":6,"unresolved_micro":8,
                       "settled_micro":2,"remaining_micro":29,"exhausted":false},
@@ -578,6 +580,12 @@ mod tests {
             assert!(monochrome);
             assert!(!text.contains("TEST_SENTINEL"));
         }
+        screen_state.view = 0;
+        assert!(
+            screen(&screen_state, 110, 18, now)
+                .0
+                .contains("7 duplicate  3 tenant capacity")
+        );
         screen_state.disconnected = true;
         assert!(
             screen(&screen_state, 100, 15, now + Duration::from_secs(3))
