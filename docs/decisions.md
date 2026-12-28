@@ -321,6 +321,11 @@ reads stay independent. The recorder keeps its own 100 ms deadline, zero
 SQLite busy wait and bounded queue. It can delay accounting briefly and
 still drop records.
 
+Serializing one trace per turn could fill the queue under sustained
+load. Drain up to four already available records, verify and encode before
+locking, then insert in order within one shared deadline. Admission never
+waits for the queue to drain. A timed-out batch can be partially recorded.
+
 The mutex controls scheduling only. SQLite transactions and the unique
 constraints still arbitrate correctness, including when a cancelled SQLx
 worker finishes late. Reservation and dispatch remain separate FULL commits.

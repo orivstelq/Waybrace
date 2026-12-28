@@ -126,8 +126,8 @@ at that deadline. The local fixture verifies OTLP HTTP/protobuf.
 
 The recorder publishes a bounded queue after connection teardown. Writes use
 one connection with zero SQLite busy wait and a 100 ms deadline including
-time waiting for the shared writer. The recorder competes for one write
-at a time alongside admitted requests.
+time waiting for the shared writer. Each turn drains at most four ready
+traces in order. The recorder never waits for a batch to fill.
 Records have at most 192 events and 64 KiB of serialized JSON. Cleanup runs
 once before readiness and every 10 seconds thereafter and deletes only expired operational rows in bounded batches.
 At capacity new records are dropped until cleanup frees space. The financial

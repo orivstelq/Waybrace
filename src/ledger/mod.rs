@@ -265,7 +265,7 @@ impl Ledger {
     }
 
     // SQLite admits only one writer. Wait in Tokio instead of having pool
-    // workers contend in SQLite's busy handler. Admitted requests wait,
+    // workers contend in SQLite's busy handler. Admitted requests wait
     // within the same operation deadline. Hold for one financial operation,
     // never across upstream I/O, retry sleeps or downstream delivery.
     pub(crate) async fn bounded_write<T>(

@@ -98,7 +98,7 @@ pub(super) async fn start(
                 _ = stop.changed() => {
                     rx.close();
                     while let Some(trace) = rx.recv().await {
-                        persist(&pool, trace, cfg, &dropped, &write_turn).await;
+                        persist(&pool, trace, &mut rx, cfg, &dropped, &write_turn).await;
                     }
                     break;
                 }
@@ -107,7 +107,7 @@ pub(super) async fn start(
                 }
                 record = rx.recv() => {
                     let Some(trace) = record else { break };
-                    persist(&pool, trace, cfg, &dropped, &write_turn).await;
+                    persist(&pool, trace, &mut rx, cfg, &dropped, &write_turn).await;
                 }
             }
         }
@@ -146,13 +146,7 @@ async fn expire(pool: &SqlitePool, cfg: Records) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-async fn persist(
-    pool: &SqlitePool,
-    mut trace: Trace,
-    cfg: Records,
-    dropped: &prometheus::IntCounterVec,
-    write_turn: &tokio::sync::Mutex<()>,
-) {
+fn encode(mut trace: Trace, dropped: &prometheus::IntCounterVec) -> Option<(Trace, Vec<u8>)> {
     // Keep a surviving record explicitly incomplete after any dropped events.
     if !trace.complete {
         dropped.with_label_values(&["record_events"]).inc();
@@ -163,40 +157,67 @@ async fn persist(
     }
     let Ok(mut body) = serde_json::to_vec(&trace) else {
         dropped.with_label_values(&["record_encode"]).inc();
-        return;
+        return None;
     };
     if body.len() > replay::MAX_BYTES {
         dropped.with_label_values(&["record_size"]).inc();
         trace.complete = false;
         trace.events.clear();
         let Ok(short) = serde_json::to_vec(&trace) else {
-            return;
+            return None;
         };
         body = short;
     }
-    // One recorder can wait alongside bounded financial operations. Only
-    // serialize the INSERT, with gate wait included in the write deadline.
-    let inserted = timeout(WRITE_TIMEOUT, async {
-        let _turn = write_turn.lock().await;
-        sqlx::query(
-            "INSERT INTO operational_records
+    Some((trace, body))
+}
+
+async fn persist(
+    pool: &SqlitePool,
+    first: Trace,
+    pending: &mut mpsc::Receiver<Trace>,
+    cfg: Records,
+    dropped: &prometheus::IntCounterVec,
+    write_turn: &tokio::sync::Mutex<()>,
+) {
+    // Drain only ready work. Bound both memory and the time spent ahead
+    // of financial writers. Encoding and verification stay outside the lock.
+    let batch: Vec<_> = std::iter::once(first)
+        .chain(std::iter::from_fn(|| pending.try_recv().ok()))
+        .take(4)
+        .filter_map(|trace| encode(trace, dropped))
+        .collect();
+    let deadline = Instant::now() + WRITE_TIMEOUT;
+    let storage = dropped.with_label_values(&["record_storage"]);
+    let Ok(_turn) = timeout_at(deadline, write_turn.lock()).await else {
+        storage.inc_by(batch.len() as u64);
+        return;
+    };
+    for (trace, body) in batch {
+        if Instant::now() >= deadline {
+            storage.inc();
+            continue;
+        }
+        let inserted = timeout_at(
+            deadline,
+            sqlx::query(
+                "INSERT INTO operational_records
         (request_id, captured_at, alias, complete, body)
         SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM operational_records) < ?",
+            )
+            .bind(&trace.request_id)
+            .bind(trace.captured_at)
+            .bind(&trace.alias)
+            .bind(trace.complete)
+            .bind(body)
+            .bind(cfg.max_records)
+            .execute(pool),
         )
-        .bind(&trace.request_id)
-        .bind(trace.captured_at)
-        .bind(&trace.alias)
-        .bind(trace.complete)
-        .bind(body)
-        .bind(cfg.max_records)
-        .execute(pool)
-        .await
-    })
-    .await;
-    match inserted {
-        Ok(Ok(result)) if result.rows_affected() == 1 => {}
-        Ok(Ok(_)) => dropped.with_label_values(&["record_capacity"]).inc(),
-        _ => dropped.with_label_values(&["record_storage"]).inc(),
+        .await;
+        match inserted {
+            Ok(Ok(result)) if result.rows_affected() == 1 => {}
+            Ok(Ok(_)) => dropped.with_label_values(&["record_capacity"]).inc(),
+            _ => storage.inc(),
+        }
     }
 }
 
@@ -301,4 +322,47 @@ pub(crate) async fn inspect(
         trace,
         accounting: rows,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn recorder_bounds_a_busy_batch_by_count_and_one_deadline() {
+        let metrics = Metrics::new().unwrap();
+        let gate = tokio::sync::Mutex::new(());
+        let _held = gate.lock().await;
+        let pool = SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let (tx, mut rx) = mpsc::channel(5);
+        for i in 1..=5 {
+            let trace = Trace::new(
+                format!("wb-{:032x}-{i:016x}", 1),
+                "demo".into(),
+                vec![],
+                crate::config::RoutingPolicy::default(),
+                Duration::from_secs(1),
+            );
+            tx.try_send(trace).unwrap();
+        }
+        let start = Instant::now();
+        let first = rx.try_recv().unwrap();
+        persist(
+            &pool,
+            first,
+            &mut rx,
+            Records::default(),
+            &metrics.dropped,
+            &gate,
+        )
+        .await;
+        assert_eq!(start.elapsed(), WRITE_TIMEOUT);
+        assert_eq!(
+            metrics.dropped.with_label_values(&["record_storage"]).get(),
+            4
+        );
+        assert!(rx.try_recv().unwrap().request_id.ends_with("0005"));
+    }
 }
