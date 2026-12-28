@@ -37,6 +37,8 @@ pub(crate) enum ApiError {
     Capacity,
     #[error("Gateway credential concurrency capacity is exhausted.")]
     KeyCapacity,
+    #[error("Tenant request capacity is exhausted.")]
+    TenantCapacity,
     #[error("Gateway credential rate limit is exhausted.")]
     RateLimited(u64),
     #[error("An internal gateway error occurred.")]
@@ -66,6 +68,7 @@ impl IntoResponse for ApiError {
             Self::UpstreamUnavailable => (S::SERVICE_UNAVAILABLE, "upstream_unavailable"),
             Self::UpstreamTimeout => (S::GATEWAY_TIMEOUT, "upstream_timeout"),
             Self::Capacity => (S::SERVICE_UNAVAILABLE, "capacity_exhausted"),
+            Self::TenantCapacity => (S::TOO_MANY_REQUESTS, "tenant_capacity_exhausted"),
             Self::KeyCapacity => (S::TOO_MANY_REQUESTS, "key_capacity_exhausted"),
             Self::RateLimited(_) => (S::TOO_MANY_REQUESTS, "rate_limit_exhausted"),
             Self::Internal => (S::INTERNAL_SERVER_ERROR, "internal_error"),

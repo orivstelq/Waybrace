@@ -119,7 +119,7 @@ def request(port, path, key, *, data=None, streaming=False, hold=0, first_only=F
 
 class Lab:
     def __init__(self, executable, directory, *, scenario=None, paced=False, constrained=False,
-                 observe=True, records=True, delay=1050, seed=42, pooled=False):
+                 observe=True, records=True, delay=1050, seed=42, pooled=False, tenant_cap=None):
         self.bin = executable
         self.directory = directory
         self.gateway = self.mock = None
@@ -181,6 +181,9 @@ limit_micro=50000
 keys=["peer"]
 limit_micro=50000
 """
+        if tenant_cap is not None:
+            assert pooled and 1 <= tenant_cap <= 16
+            config = config.replace("keys=[", f"concurrency={tenant_cap}\nkeys=[")
         if paced:
             config = config.replace("attempts = 2", "attempts = 2\nconcurrency = 1")
         if scenario == "recovery":
@@ -331,6 +334,32 @@ CASES = (
 )
 
 
+def tenant_scenario(executable):
+    with lab(executable, scenario="saturation", pooled=True, tenant_cap=1, delay=1500) as f:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            first = pool.submit(f.chat, "demo", True)
+            deadline = time.monotonic() + WAIT
+            while f.snapshot()["active_streams"] != 1:
+                assert time.monotonic() < deadline
+                time.sleep(.005)
+            denials = [pool.submit(f.chat, key=f.sibling, guard="after") for _ in range(6)]
+            peer = pool.submit(f.chat, key=f.peer, guard="after")
+            for call in denials:
+                reply = call.result(timeout=WAIT)
+                assert reply.status == 429 and json.loads(reply.data)["error"]["code"] == "tenant_capacity_exhausted"
+            assert peer.result(timeout=WAIT).status == 200
+            assert first.result(timeout=WAIT).aborted
+        assert f.chat(key=f.sibling, guard="after").status == 200
+        snap = f.snapshot()
+        assert all(snap[k] == 0 for k in ("active_requests","active_streams","active_attempts"))
+        assert all(t["acquired"] == 0 for t in snap["targets"])
+        rows, actual, marked = f.attributable()
+        assert actual == marked == len(rows) == 3
+        assert [r["state"] for r in rows] == ["uncertain","settled","settled"]
+        return {"scenario":"tenant-overload", "tenant_rejections":len(denials),
+                "peer_status":200, "recovered_status":200, "markers":marked,"dispatches":actual}
+
+
 def guarded_scenarios(executable):
     results = []
     with lab(executable, pooled=True) as f:
@@ -412,6 +441,7 @@ def scenarios(executable, *, only=None):
                             "ledger":[row["state"] for row in rows]})
     if only is None:
         results.extend(guarded_scenarios(executable))
+        results.append(tenant_scenario(executable))
     return results
 
 

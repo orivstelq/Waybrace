@@ -3545,3 +3545,87 @@ async fn guard_header_is_strict_and_ignored_until_authenticated() {
     server.no_upstream_request().await;
     assert!(server.attempts().await.is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tenant_permits_survive_reload_and_release_on_stream_disconnect() {
+    let mock = listener().await;
+    let endpoint = format!("http://{}/v1/chat/completions", mock.local_addr().unwrap());
+    let sibling = token("wb_dev_");
+    let peer = token("wb_dev_");
+    let mut gateway = Gateway::launch(mock, None, |bind, key| {
+        let mut config = configuration(bind, &endpoint, key);
+        for (id, secret) in [("sibling", &sibling), ("peer", &peer)] {
+            writeln!(
+                config,
+                "[gateway.keys.{id}]\nsha256='{}'\naliases=['a-chat']",
+                digest(secret)
+            )
+            .unwrap();
+        }
+        config.push_str("[gateway.limits]\nrequests=2\n[telemetry]\nlogs='json'\n");
+        with_zero_ledger(config)
+            + "
+[ledger.tenants.alpha]
+keys=['dev','sibling']
+limit_micro=100
+concurrency=1
+[ledger.tenants.beta]
+keys=['peer']
+limit_micro=100
+concurrency=1
+"
+    })
+    .await;
+    let mut client = raw_chat(&gateway, false).await;
+    let (mut held, _) = gateway.upstream().await;
+    sse_start(&mut held).await;
+    wire_chunk(&mut held, TEXT).await.unwrap();
+    assert!(raw_headers(&mut client).await.starts_with("HTTP/1.1 200"));
+    let config = std::fs::read_to_string(gateway.config_path()).unwrap();
+    reload(
+        &mut gateway,
+        &config.replace("concurrency=1", "concurrency=2"),
+        "policy_restart_required",
+    )
+    .await;
+    reload(
+        &mut gateway,
+        &config.replace("mock-a", "next"),
+        "policy_activated",
+    )
+    .await;
+    let request = |secret: &str| {
+        gateway
+            .client
+            .post(format!("http://{}/v1/chat/completions", gateway.address))
+            .bearer_auth(secret)
+            .header("Idempotency-Key", "shared")
+            .json(&chat_input(false))
+    };
+    assert_error(
+        request(&sibling).send().await.unwrap(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "tenant_capacity_exhausted",
+    )
+    .await;
+    assert_error(
+        gateway.models().bearer_auth(&sibling).send().await.unwrap(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "tenant_capacity_exhausted",
+    )
+    .await;
+    let other = tokio::spawn(request(&peer).send());
+    let (mut upstream, body) = gateway.upstream().await;
+    assert_eq!(body["model"], "next");
+    send_open(&mut upstream).await;
+    assert_eq!(other.await.unwrap().unwrap().status(), StatusCode::OK);
+    drop(client);
+    assert_socket_closed(&mut held).await;
+    let retry = tokio::spawn(request(&sibling).send());
+    let (mut upstream, _) = gateway.upstream().await;
+    send_open(&mut upstream).await;
+    assert_eq!(retry.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(gateway.attempts().await.len(), 3);
+    gateway.no_upstream_request().await;
+}

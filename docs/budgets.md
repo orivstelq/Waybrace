@@ -23,6 +23,7 @@ One million microdollars equal one US dollar.
 [ledger.tenants.support]
 keys = ["helpdesk", "triage"]
 limit_micro = 2000000
+concurrency = 4
 
 [ledger.tenants.search]
 keys = ["indexer"]
@@ -63,6 +64,18 @@ new activity, restore the matching pre-upgrade backup and configuration
 into a separate private directory. Once new attempts or key changes exist,
 preserve the upgraded ledger and resolve differences before any restore.
 Never delete migration records or edit bindings to force a downgrade.
+
+## Limit concurrent work
+
+Optionally set `concurrency` per pool from 1 through
+`gateway.limits.requests`. Omit it for the original global and per-key
+behavior. Choose a limit below shared request and target caps to leave
+headroom for other pools. A tenant slot covers model discovery or one
+logical chat through downstream teardown, including retries and streams.
+A full pool returns 429 `tenant_capacity_exhausted` without charging a rate
+token, reserving budget or waiting. Target limits still apply per attempt.
+Only authenticated key assignments determine membership. Restart to change
+capacity. No scheduling fairness or dedicated provider slots are guaranteed.
 
 ## Inspect consumption
 

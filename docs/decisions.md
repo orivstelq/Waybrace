@@ -299,3 +299,13 @@ absent. Deleting a guard never mutates an attempt. The count bound is per
 active identity so one client cannot evict another's records. No prompts,
 responses or plaintext identifiers are needed. A conflict conveys no result
 from the first POST. [API contract](reference.md#duplicate-dispatch-guard)
+
+## V1.1 tenant admission
+
+Several keys in one pool could consume every global slot despite a low
+daily budget. Share one semaphore per configured cap using the existing
+verified registry. Check it before global admission and move all permits
+into the connection's existing owner. Each request holds at most one
+target permit at a time. A tenant request cap therefore also bounds its
+concurrent local provider attempts. It cannot partition the listener,
+control work continuing remotely or guarantee service to another pool.

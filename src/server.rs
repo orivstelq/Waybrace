@@ -99,8 +99,24 @@ impl Gateway {
                 ledger.active_keys(&config),
             )
             .await?;
-        let routing = Routing::new(&config, ledger)?;
+        // Startup verified these assignments against immutable ledger
+        // bindings. Limiters live outside the reloadable routing snapshot.
+        let mut limits = BTreeMap::new();
+        for (members, capacity) in ledger.config.tenant_capacities() {
+            let pool = Arc::new(Semaphore::new(capacity));
+            for id in members {
+                limits.insert(id.as_str(), pool.clone());
+            }
+        }
         let now = Instant::now();
+        let keys = keys
+            .into_iter()
+            .map(|(id, key)| {
+                let tenant = limits.get(id.as_str()).cloned();
+                (id, Key::new(key, tenant, now))
+            })
+            .collect();
+        let routing = Routing::new(&config, ledger)?;
         let mut id_seed = [0; 16];
         getrandom::fill(&mut id_seed).map_err(|_| ServeError::Random)?;
         Ok(Self {
@@ -111,10 +127,7 @@ impl Gateway {
                 revision,
             }))
             .0,
-            keys: keys
-                .into_iter()
-                .map(|(id, key)| (id, Key::new(key, now)))
-                .collect(),
+            keys,
             capacity: Arc::new(Semaphore::new(config.limits.requests)),
             id_prefix: u128::from_ne_bytes(id_seed),
             request_count: AtomicU64::new(0),

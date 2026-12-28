@@ -157,11 +157,11 @@ transport retries are disabled.
 Valid authenticated chat and model discovery share one bucket per key. A
 bucket starts full and holds up to its burst setting. It accrues one
 billionth of a token per nanosecond per configured token per second. Backward
-clock samples add no credit. Charge one token after acquiring both request
+clock samples add no credit. Charge one token after acquiring all applicable request
 permits. Rejected invalid or forbidden requests, saturation rejections, and
 internal retries consume no additional tokens. A rate rejection returns 429
 and rounds the wait for one token up to a whole second. Per-key concurrency
-also returns 429, without a delay hint. Global request exhaustion returns 503.
+also returns 429, without a delay hint. Optional [tenant concurrency](budgets.md#limit-concurrent-work) rejects with 429 before acquiring global capacity. Global request exhaustion returns 503.
 
 Request permits remain held until downstream connection teardown. Target
 permits remain held through upstream teardown. Breakers use a rolling window

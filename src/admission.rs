@@ -52,18 +52,21 @@ impl Bucket {
 pub(crate) struct Key {
     pub(crate) config: KeyConfig,
     capacity: Arc<Semaphore>,
+    tenant: Option<Arc<Semaphore>>,
     bucket: Mutex<Bucket>,
 }
 
 pub(crate) struct RequestPermits {
     _global: OwnedSemaphorePermit,
     _key: OwnedSemaphorePermit,
+    _tenant: Option<OwnedSemaphorePermit>,
 }
 
 impl Key {
-    pub(crate) fn new(config: KeyConfig, now: Instant) -> Self {
+    pub(crate) fn new(config: KeyConfig, tenant: Option<Arc<Semaphore>>, now: Instant) -> Self {
         Self {
             capacity: Arc::new(Semaphore::new(config.concurrency)),
+            tenant,
             bucket: Mutex::new(Bucket::new(config.rate_per_second, config.burst, now)),
             config,
         }
@@ -74,6 +77,17 @@ impl Key {
         global: &Arc<Semaphore>,
         now: Instant,
     ) -> Result<RequestPermits, ApiError> {
+        // Reject a full tenant before touching shared capacity. Every later
+        // failure drops any acquired permits without waiting for a queue.
+        let tenant = self
+            .tenant
+            .as_ref()
+            .map(|pool| {
+                pool.clone()
+                    .try_acquire_owned()
+                    .map_err(|_| ApiError::TenantCapacity)
+            })
+            .transpose()?;
         let global = global
             .clone()
             .try_acquire_owned()
@@ -93,6 +107,7 @@ impl Key {
         Ok(RequestPermits {
             _global: global,
             _key: key,
+            _tenant: tenant,
         })
     }
 }
@@ -126,6 +141,41 @@ mod tests {
     }
 
     #[test]
+    fn tenant_slots_return_on_global_key_and_rate_rejection() {
+        let now = Instant::now();
+        let tenant = Arc::new(Semaphore::new(2));
+        let global = Arc::new(Semaphore::new(2));
+        let key = Key::new(
+            KeyConfig {
+                digest: [0; 32],
+                aliases: Default::default(),
+                concurrency: 1,
+                burst: 1,
+                rate_per_second: 1,
+            },
+            Some(tenant.clone()),
+            now,
+        );
+        let shared = global.try_acquire_many(2).unwrap();
+        assert!(matches!(key.admit(&global, now), Err(ApiError::Capacity)));
+        assert_eq!(tenant.available_permits(), 2);
+        drop(shared);
+        let held = key.admit(&global, now).unwrap();
+        assert!(matches!(
+            key.admit(&global, now),
+            Err(ApiError::KeyCapacity)
+        ));
+        assert_eq!(tenant.available_permits(), 1);
+        drop(held);
+        assert!(matches!(
+            key.admit(&global, now),
+            Err(ApiError::RateLimited(1))
+        ));
+        assert_eq!(tenant.available_permits(), 2);
+        assert_eq!(global.available_permits(), 2);
+    }
+
+    #[test]
     fn concurrent_rate_admission_charges_only_one_token() {
         let now = Instant::now();
         let key = Key::new(
@@ -136,6 +186,7 @@ mod tests {
                 burst: 1,
                 rate_per_second: 1,
             },
+            None,
             now,
         );
         let global = Arc::new(Semaphore::new(8));

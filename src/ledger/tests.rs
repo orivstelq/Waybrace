@@ -713,6 +713,8 @@ fn settings_with(directory: &TempDir, pools: &str) -> Result<LedgerConfig, confi
 fn tenant_policies_reject_ambiguous_invalid_and_negative_bindings() {
     let directory = private_directory();
     for bad in [
+        POOLS.replace("limit_micro=6", "limit_micro=6\nconcurrency=0"),
+        POOLS.replace("limit_micro=6", "limit_micro=6\nconcurrency=17"),
         POOLS.replace("backup", "local"),
         POOLS.replace("other", "local"),
         POOLS.replace("other", "other key"),
